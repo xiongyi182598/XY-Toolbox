@@ -1,0 +1,181 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "default-interior-cn",
+  "profile_name": "国内室内精装施工图深化标准模板",
+  "discipline": "interior",
+  "building_type": "general",
+  "layer_mappings": [
+    {
+      "semantic_role": "wall",
+      "layer_patterns": ["^I-WALL", "^A-WALL", "隔墙", "原结构墙", "砌体墙", "完成面"],
+      "canonical_layer": "I-WALL",
+      "priority": 100
+    },
+    {
+      "semantic_role": "door",
+      "layer_patterns": ["^I-DOOR", "^A-DOOR", "木门", "门套"],
+      "canonical_layer": "I-DOOR",
+      "priority": 90
+    },
+    {
+      "semantic_role": "furniture",
+      "layer_patterns": ["^I-FURN", "FURN", "家具", "软装", "固定家具", "柜体"],
+      "canonical_layer": "I-FURN",
+      "priority": 90
+    },
+    {
+      "semantic_role": "sanitary",
+      "layer_patterns": ["^I-SANI", "SANI", "洁具", "卫浴"],
+      "canonical_layer": "I-SANI",
+      "priority": 90
+    },
+    {
+      "semantic_role": "lighting",
+      "layer_patterns": ["^I-CLG-LGT", "^I-LGT", "LIGHT", "灯具", "照明"],
+      "canonical_layer": "I-CLG-LGT",
+      "priority": 95
+    },
+    {
+      "semantic_role": "air_terminal",
+      "layer_patterns": ["^M-HVAC", "风口", "空调", "DIFFUSER"],
+      "canonical_layer": "M-HVAC-TERM",
+      "priority": 95
+    },
+    {
+      "semantic_role": "sprinkler",
+      "layer_patterns": ["^M-FIRE", "喷淋", "SPRINKLER"],
+      "canonical_layer": "M-FIRE-SPRK",
+      "priority": 95
+    },
+    {
+      "semantic_role": "smoke_detector",
+      "layer_patterns": ["^E-FIRE", "烟感", "温感", "SMOKE"],
+      "canonical_layer": "E-FIRE-DET",
+      "priority": 95
+    },
+    {
+      "semantic_role": "access_panel",
+      "layer_patterns": ["检修口", "ACCESS"],
+      "canonical_layer": "I-CLG-ACCS",
+      "priority": 90
+    },
+    {
+      "semantic_role": "switch_socket",
+      "layer_patterns": ["^I-ELEC", "^E-POWR", "开关", "插座", "点位"],
+      "canonical_layer": "I-ELEC-DEVC",
+      "priority": 90
+    },
+    {
+      "semantic_role": "material_tag",
+      "layer_patterns": ["^I-MAT", "材料编号", "物料", "索引"],
+      "canonical_layer": "I-MAT-TAG",
+      "priority": 95
+    },
+    {
+      "semantic_role": "title_block",
+      "layer_patterns": ["^I-TITLE", "^A-TITLE", "图框", "TK"],
+      "canonical_layer": "I-TITLE",
+      "priority": 100
+    }
+  ],
+  "block_mappings": [
+    {
+      "semantic_role": "lighting",
+      "block_name_patterns": ["筒灯", "射灯", "灯盘", "DOWNLIGHT", "SPOTLIGHT"],
+      "priority": 95
+    },
+    {
+      "semantic_role": "sanitary",
+      "block_name_patterns": ["坐便", "马桶", "台盆", "花洒", "WC", "BASIN"],
+      "priority": 95
+    },
+    {
+      "semantic_role": "switch_socket",
+      "block_name_patterns": ["插座", "开关", "面板", "SOCKET", "SWITCH"],
+      "priority": 95
+    },
+    {
+      "semantic_role": "detail_callout",
+      "block_name_patterns": ["索引", "大样", "节点", "DETAIL"],
+      "priority": 95
+    },
+    {
+      "semantic_role": "elevation_callout",
+      "block_name_patterns": ["立面索引", "ELEV_MARK", "EL-MARK"],
+      "priority": 95
+    }
+  ],
+  "title_block_spec": {
+    "block_name_patterns": ["图框", "TITLE", "I-TK", "A[0-4]_"],
+    "attribute_aliases": {
+      "drawing_no": ["DRAWING_NO", "DWG_NO", "TUHAO", "图号"],
+      "drawing_title": ["DRAWING_NAME", "DWG_TITLE", "TUMING", "图名"],
+      "scale": ["SCALE", "BILI", "比例"],
+      "revision": ["REV", "版次"]
+    }
+  },
+  "tag_patterns": {
+    "door_window_code": "^(D|M|FM)-?\\d{2,4}[A-Za-z]?$",
+    "material_code": "^(WD|ST|MT|TL|PT|GL|WP|CP|FAB|PL)-\\d{2,3}[A-Za-z]?$",
+    "detail_callout": "^([0-9A-Za-z]+)\\s*/\\s*([A-Za-z0-9\\-]+)$"
+  },
+  "rule_overrides": {
+    "L0-HYG-001": {
+      "enabled": false,
+      "severity": "info"
+    },
+    "L0-HYG-002": {
+      "enabled": false,
+      "severity": "warning"
+    },
+    "L0-HYG-003": {
+      "enabled": false,
+      "severity": "warning"
+    },
+    "L0-HYG-004": {
+      "enabled": false,
+      "severity": "warning",
+      "params": { "min_length_mm": 0.05 }
+    },
+    "L0-HYG-008": {
+      "enabled": false,
+      "severity": "warning",
+      "params": { "close_tolerance_mm": 10.0 }
+    },
+    "L2-INT-001": {
+      "enabled": true,
+      "severity": "warning",
+      "params": { "min_door_jamb_mm": 100 }
+    },
+    "L2-INT-002": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "collision_tolerance_mm": 5 }
+    },
+    "L2-INT-004": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "min_corridor_clear_width_mm": 1200, "stone_finish_thickness_mm": 50, "wood_finish_thickness_mm": 35 }
+    },
+    "L3-MEP-001": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "min_ceiling_device_clearance_mm": 100 }
+    }
+  },
+  "autofix_policy": {
+    "locked_layer_behavior": "skip",
+    "require_confirm_for_block_edit": true,
+    "max_batch_size": 500,
+    "allowed_actions": [
+      "change_layer",
+      "set_bylayer",
+      "delete_entity",
+      "flatten_z_zero",
+      "normalize_text_style",
+      "fix_titleblock_attr",
+      "close_polyline",
+      "replace_text"
+    ]
+  }
+}

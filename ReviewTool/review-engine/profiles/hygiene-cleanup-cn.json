@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "hygiene-cleanup-cn",
+  "profile_name": "CAD 制图清洁度专项清洗（Z轴/微线/闭合/图层）",
+  "discipline": "mixed",
+  "building_type": "general",
+  "layer_mappings": [
+    {
+      "semantic_role": "wall",
+      "layer_patterns": ["^I-WALL", "^A-WALL", "墙"],
+      "canonical_layer": "A-WALL",
+      "priority": 100
+    },
+    {
+      "semantic_role": "title_block",
+      "layer_patterns": ["^I-TITLE", "^A-TITLE", "图框", "TK"],
+      "canonical_layer": "A-TITLE",
+      "priority": 100
+    }
+  ],
+  "block_mappings": [
+    {
+      "semantic_role": "detail_callout",
+      "block_name_patterns": ["索引", "大样", "DETAIL"],
+      "priority": 95
+    }
+  ],
+  "title_block_spec": {
+    "block_name_patterns": ["图框", "TITLE", "TK", "^A[0-4]"],
+    "attribute_aliases": {
+      "drawing_no": ["DRAWING_NO", "DWG_NO", "TUHAO", "图号"],
+      "drawing_title": ["DRAWING_NAME", "DWG_TITLE", "TUMING", "图名"],
+      "scale": ["SCALE", "BILI", "比例"],
+      "revision": ["REV", "版次"]
+    }
+  },
+  "tag_patterns": {
+    "detail_callout": "^([0-9A-Za-z]+)\\s*/\\s*([A-Za-z0-9\\-]+)$"
+  },
+  "rule_overrides": {
+    "L0-HYG-001": { "enabled": false, "severity": "info" },
+    "L0-HYG-003": { "enabled": true, "severity": "warning" },
+    "L0-HYG-004": { "enabled": true, "severity": "warning", "params": { "min_length_mm": 0.05 } },
+    "L0-HYG-008": { "enabled": true, "severity": "warning", "params": { "close_tolerance_mm": 10.0 } }
+  },
+  "autofix_policy": {
+    "locked_layer_behavior": "skip",
+    "require_confirm_for_block_edit": true,
+    "max_batch_size": 500,
+    "allowed_actions": [
+      "change_layer",
+      "set_bylayer",
+      "delete_entity",
+      "flatten_z_zero",
+      "normalize_text_style",
+      "fix_titleblock_attr",
+      "close_polyline",
+      "replace_text"
+    ]
+  }
+}

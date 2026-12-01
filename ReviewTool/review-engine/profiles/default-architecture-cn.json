@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "default-architecture-cn",
+  "profile_name": "国内建筑施工图通用标准模板（兼容天正）",
+  "discipline": "arch",
+  "building_type": "general",
+  "layer_mappings": [
+    {
+      "semantic_role": "wall",
+      "layer_patterns": ["^A-WALL", "WALL", "墙体?", "^T_WALL"],
+      "canonical_layer": "A-WALL",
+      "priority": 100
+    },
+    {
+      "semantic_role": "column",
+      "layer_patterns": ["^A-COLU", "^S-COLU", "COL", "柱"],
+      "canonical_layer": "A-COLU",
+      "priority": 95
+    },
+    {
+      "semantic_role": "door",
+      "layer_patterns": ["^A-DOOR", "DOOR", "门"],
+      "canonical_layer": "A-DOOR",
+      "priority": 90
+    },
+    {
+      "semantic_role": "window",
+      "layer_patterns": ["^A-WIND", "WIND", "窗"],
+      "canonical_layer": "A-WIND",
+      "priority": 90
+    },
+    {
+      "semantic_role": "stair",
+      "layer_patterns": ["^A-STAIR", "STAIR", "楼梯"],
+      "canonical_layer": "A-STAIR",
+      "priority": 85
+    },
+    {
+      "semantic_role": "axis_grid",
+      "layer_patterns": ["^A-AXIS", "^AXIS", "DOTE", "轴线", "轴号"],
+      "canonical_layer": "A-AXIS",
+      "priority": 80
+    },
+    {
+      "semantic_role": "title_block",
+      "layer_patterns": ["^A-TITLE", "图框", "TK", "FRAME"],
+      "canonical_layer": "A-TITLE",
+      "priority": 100
+    }
+  ],
+  "block_mappings": [
+    {
+      "semantic_role": "door",
+      "block_name_patterns": ["^A-DOOR", "单开门", "双开门", "防火门", "^FM"],
+      "priority": 90
+    },
+    {
+      "semantic_role": "window",
+      "block_name_patterns": ["^A-WIND", "平开窗", "推拉窗", "百叶窗"],
+      "priority": 90
+    },
+    {
+      "semantic_role": "detail_callout",
+      "block_name_patterns": ["索引", "大样", "CALLOUT", "DETAIL"],
+      "priority": 95
+    }
+  ],
+  "title_block_spec": {
+    "block_name_patterns": ["图框", "TITLE", "A[0-4]_", "TK"],
+    "attribute_aliases": {
+      "drawing_no": ["DRAWING_NO", "DWG_NO", "TUHAO", "图号", "编号"],
+      "drawing_title": ["DRAWING_NAME", "DWG_TITLE", "TUMING", "图名", "图纸名称"],
+      "scale": ["SCALE", "BILI", "比例"],
+      "revision": ["REV", "REVISION", "版次", "版本"]
+    }
+  },
+  "tag_patterns": {
+    "door_window_code": "^(FM[甲乙丙]?|M|C|MC|LM|YM|TLM)-?\\d{3,4}[A-Za-z]?$",
+    "material_code": "^[A-Z]{2,3}-\\d{2,3}[A-Za-z]?$",
+    "detail_callout": "^([0-9A-Za-z]+)\\s*/\\s*([A-Za-z0-9\\-]+)$"
+  },
+  "rule_overrides": {
+    "L0-HYG-001": {
+      "enabled": false,
+      "severity": "info"
+    },
+    "L0-HYG-002": {
+      "enabled": false,
+      "severity": "warning"
+    },
+    "L0-HYG-003": {
+      "enabled": false,
+      "severity": "warning"
+    },
+    "L0-HYG-004": {
+      "enabled": false,
+      "severity": "warning",
+      "params": { "min_length_mm": 0.05 }
+    },
+    "L0-HYG-008": {
+      "enabled": false,
+      "severity": "warning"
+    },
+    "L2-ARC-001": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "min_landing_clear_width_mm": 1100 }
+    },
+    "L2-ARC-002": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "max_evacuation_distance_mm": 40000 }
+    },
+    "L2-ARC-003": {
+      "enabled": true,
+      "severity": "error",
+      "params": { "wheelchair_turn_diameter_mm": 1500 }
+    }
+  },
+  "autofix_policy": {
+    "locked_layer_behavior": "skip",
+    "require_confirm_for_block_edit": true,
+    "max_batch_size": 500,
+    "allowed_actions": [
+      "change_layer",
+      "set_bylayer",
+      "delete_entity",
+      "flatten_z_zero",
+      "normalize_text_style",
+      "fix_titleblock_attr",
+      "close_polyline",
+      "replace_text"
+    ]
+  }
+}

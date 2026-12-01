@@ -1,0 +1,23 @@
+[project]
+name = "review-engine"
+version = "0.1.0"
+description = "施工图智能审图与原位修复系统 - 核心审查内核（FastAPI）"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "pydantic>=2.7.0,<3.0.0",
+    "shapely>=2.0.0,<3.0.0",
+    "networkx>=3.2,<4.0",
+    "jsonschema>=4.22.0,<5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0,<9.0.0",
+    "httpx>=0.27.0,<1.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

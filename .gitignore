@@ -31,3 +31,11 @@ palette_state.ini
 *.xyrule
 
 __pycache__/
+
+# Runtime configs & hot-update staging DLLs
+*_next.dll
+pm_config.ini
+*.pyc
+__pycache__/
+.pytest_cache/
+*.pdb
