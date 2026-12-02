@@ -339,7 +339,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 201;
+        public static readonly int CurrentBuildVersion = 202;
 
         public static string GetApplicationDirectory()
         {

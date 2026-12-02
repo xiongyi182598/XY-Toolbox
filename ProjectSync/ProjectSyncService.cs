@@ -243,6 +243,7 @@ namespace XY_ProjectSync
         public const string DEFAULT_BOUNDARY_LAYER = "XY_空间划分";
         public const string DEFAULT_TAG_LAYER = "XY_空间标识";
         public const string DEFAULT_DETAIL_LAYER = "XY_空间深化信息";
+        public const string DEFAULT_SERVER_URL = "http://10.96.19.53:3001";
 
         private static readonly string ConfigPath = Path.Combine(
             Path.GetDirectoryName(typeof(ProjectSyncService).Assembly.Location) ?? AppDomain.CurrentDomain.BaseDirectory,
@@ -441,8 +442,7 @@ namespace XY_ProjectSync
             try
             {
                 string apiBase = LoadServerUrl();
-                Uri u = new Uri(apiBase);
-                string webUrl = string.Format("{0}://{1}:5173/", u.Scheme, u.Host);
+                string webUrl = ResolveWebUrl(apiBase, "");
                 System.Diagnostics.Process.Start(webUrl);
             }
             catch (System.Exception ex)
@@ -579,6 +579,43 @@ namespace XY_ProjectSync
             }
         }
 
+        public static string ResolveWebUrl(string serverBase, string queryString)
+        {
+            string clean = (serverBase ?? "").Trim().TrimEnd('/');
+            if (string.IsNullOrEmpty(clean)) clean = DEFAULT_SERVER_URL;
+            Uri u = new Uri(clean);
+            string suffix = string.IsNullOrEmpty(queryString) ? "/" : "/?" + queryString.TrimStart('?');
+
+            // HTTPS、标准 80/443 端口（如 Cloudflare Tunnel / Nginx / NAS）一律直接同源单端口访问
+            if (string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase) || u.Port == 80 || u.Port == 443)
+            {
+                return string.Format("{0}://{1}{2}", u.Scheme, u.Authority, suffix);
+            }
+
+            bool isSinglePortWeb = false;
+            try
+            {
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    string health = wc.DownloadString(clean + "/api/health");
+                    if (!string.IsNullOrEmpty(health) && health.IndexOf("\"singlePortWeb\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        isSinglePortWeb = true;
+                    }
+                }
+            }
+            catch { }
+
+            if (isSinglePortWeb)
+            {
+                return string.Format("{0}://{1}{2}", u.Scheme, u.Authority, suffix);
+            }
+            // 仅当后端未托管静态产物（纯本地 Vite 5173 开发联调）时回退到 5173
+            return string.Format("{0}://{1}:5173{2}", u.Scheme, u.Host, suffix);
+        }
+
         public static bool PushDraftToWorkbench(
             string baseUrl,
             string projCode,
@@ -589,7 +626,8 @@ namespace XY_ProjectSync
             bool openBrowser,
             out int draftId,
             out int pushedCount,
-            out string errorMsg)
+            out string errorMsg,
+            string cadKey = null)
         {
             draftId = 0;
             pushedCount = 0;
@@ -598,7 +636,7 @@ namespace XY_ProjectSync
             string server = (baseUrl ?? "").Trim().TrimEnd('/');
             if (string.IsNullOrEmpty(server))
             {
-                errorMsg = "工作台后端地址为空（默认 http://127.0.0.1:3001）";
+                errorMsg = "工作台后端地址为空（默认 " + DEFAULT_SERVER_URL + "）";
                 return false;
             }
             SaveServerUrl(server);
@@ -651,10 +689,18 @@ namespace XY_ProjectSync
 
             try
             {
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                string effectiveKey = cadKey != null ? cadKey.Trim() : LoadCadKey();
+                if (cadKey != null) SaveCadKey(effectiveKey);
+
                 using (WebClient wc = new WebClient())
                 {
                     wc.Encoding = Encoding.UTF8;
                     wc.Headers[HttpRequestHeader.ContentType] = "application/json; charset=utf-8";
+                    if (!string.IsNullOrEmpty(effectiveKey))
+                    {
+                        wc.Headers["X-Cad-Key"] = effectiveKey;
+                    }
                     string respText = wc.UploadString(server + "/api/cad/drafts", "POST", json);
                     Dictionary<string, object> resp = js.Deserialize<Dictionary<string, object>>(respText);
                     draftId = Convert.ToInt32(resp["id"]);
@@ -662,8 +708,7 @@ namespace XY_ProjectSync
 
                     if (openBrowser)
                     {
-                        Uri u = new Uri(server);
-                        string webUrl = string.Format("{0}://{1}:5173/?cadDraftId={2}", u.Scheme, u.Host, draftId);
+                        string webUrl = ResolveWebUrl(server, "cadDraftId=" + draftId);
                         System.Diagnostics.Process.Start(webUrl);
                     }
                     return true;
@@ -2249,13 +2294,30 @@ namespace XY_ProjectSync
             {
                 return dict["server_url"];
             }
-            return "http://127.0.0.1:3001";
+            return DEFAULT_SERVER_URL;
         }
 
         public static void SaveServerUrl(string url)
         {
             Dictionary<string, string> dict = ReadConfigDict();
             dict["server_url"] = (url ?? "").Trim();
+            WriteConfigDict(dict);
+        }
+
+        public static string LoadCadKey()
+        {
+            Dictionary<string, string> dict = ReadConfigDict();
+            if (dict.ContainsKey("cad_key") && !string.IsNullOrEmpty(dict["cad_key"]))
+            {
+                return dict["cad_key"];
+            }
+            return "";
+        }
+
+        public static void SaveCadKey(string key)
+        {
+            Dictionary<string, string> dict = ReadConfigDict();
+            dict["cad_key"] = (key ?? "").Trim();
             WriteConfigDict(dict);
         }
 
@@ -4321,6 +4383,7 @@ namespace XY_ProjectSync
         private readonly string _dwgFile;
         private readonly List<SpaceDraftItem> _spaces;
         private TextBox _txtServer;
+        private TextBox _txtCadKey;
         private TextBox _txtCode;
         private TextBox _txtName;
         private ComboBox _cmbMode;
@@ -4378,13 +4441,16 @@ namespace XY_ProjectSync
             btnReapplyMode.Click += OnReapplyModeToDraft;
 
             Label l3 = new Label { Text = "项目名称:", Location = new Point(14, 48), Width = 78 };
-            _txtName = new TextBox { Location = new Point(95, 45), Width = 473, Text = name };
+            _txtName = new TextBox { Location = new Point(95, 45), Width = 335, Text = name };
+
+            Label lKey = new Label { Text = "推送密钥(选填):", Location = new Point(445, 48), Width = 96 };
+            _txtCadKey = new TextBox { Location = new Point(544, 45), Width = 148, Text = ProjectSyncService.LoadCadKey() };
 
             Label lModeHint = new Label
             {
-                Text = "推送时将自动关联工作台对应的工装/家装拆解模板",
-                Location = new Point(582, 48),
-                Width = 354,
+                Text = "公网穿透如配了密钥请在此填入",
+                Location = new Point(702, 48),
+                Width = 240,
                 ForeColor = WinColor.FromArgb(71, 85, 105)
             };
 
@@ -4396,7 +4462,7 @@ namespace XY_ProjectSync
                 ForeColor = WinColor.FromArgb(71, 85, 105)
             };
 
-            topPanel.Controls.AddRange(new Control[] { l1, _txtServer, l2, _txtCode, lMode, _cmbMode, btnReapplyMode, l3, _txtName, lModeHint, lTip });
+            topPanel.Controls.AddRange(new Control[] { l1, _txtServer, l2, _txtCode, lMode, _cmbMode, btnReapplyMode, l3, _txtName, lKey, _txtCadKey, lModeHint, lTip });
 
             _grid = new DataGridView
             {
@@ -4639,7 +4705,8 @@ namespace XY_ProjectSync
                 openBrowser,
                 out draftId,
                 out pushedCount,
-                out errMsg))
+                out errMsg,
+                _txtCadKey != null ? _txtCadKey.Text : null))
             {
                 if (!openBrowser)
                 {

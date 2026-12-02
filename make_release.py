@@ -83,6 +83,19 @@ for filename in white_list:
 
 print(f"[OK] 成功提取 {copied} 个核心运行时文件 (源码100%安全隔离)")
 
+# 4.2 同步打包扩展子模块运行时 DLL（LinetypeMaker / ProjectSync）
+sub_plugins = [
+    ("LinetypeMaker", "XY_LinetypeMaker.dll"),
+    ("ProjectSync", "XY_ProjectSync.dll"),
+]
+for sub_dir, dll_name in sub_plugins:
+    src_sub_dll = os.path.join(base_dir, sub_dir, dll_name)
+    if os.path.exists(src_sub_dll):
+        dst_sub_dir = os.path.join(stage_dir, sub_dir)
+        os.makedirs(dst_sub_dir, exist_ok=True)
+        shutil.copy2(src_sub_dll, os.path.join(dst_sub_dir, dll_name))
+        print(f"[OK] 已纳入子插件: {sub_dir}\\{dll_name}")
+
 # 5. 生成供初次分发的完整商业独立版 ZIP
 full_zip_name = f"XY工具箱_v{version}_完整绿色独立版.zip"
 full_zip_path = os.path.join(out_dir, full_zip_name)
@@ -95,13 +108,18 @@ with zipfile.ZipFile(full_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
 print(f"[★] 完整独立分发包已生成: 发布成果物\\{full_zip_name}")
 
 # 6. 生成供 GitHub Release 和 在线更新专用的纯净补丁包
+# 注意：子插件 DLL 在线热更新包中以 .dll.upd 形态打包，确保兼容旧版 UpdateService 且无锁平滑替换
 update_zip_name = "XY_Toolbox_Update.zip"
 update_zip_path = os.path.join(out_dir, update_zip_name)
 with zipfile.ZipFile(update_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-    for f in os.listdir(stage_dir):
-        fp = os.path.join(stage_dir, f)
-        if os.path.isfile(fp):
-            zf.write(fp, f)
+    for root, dirs, files in os.walk(stage_dir):
+        for f in files:
+            full_f = os.path.join(root, f)
+            rel_f = os.path.relpath(full_f, stage_dir)
+            if os.sep in rel_f or "/" in rel_f:
+                if f.lower().endswith(".dll"):
+                    rel_f = rel_f + ".upd"
+            zf.write(full_f, rel_f)
 print(f"[★] 在线升级补丁包已生成: 发布成果物\\{update_zip_name}")
 
 # 7. 清理暂存目录

@@ -145,7 +145,8 @@ namespace XY_LinetypeMaker
                         if (mAdd == null || mRelayout == null) return;
 
                         object targetSec = null;
-                        bool alreadyExists = false;
+                        bool hasXlt = false;
+                        bool hasCloud = false;
                         if (fSections != null)
                         {
                             IList secList = fSections.GetValue(ctrl) as IList;
@@ -160,14 +161,11 @@ namespace XY_LinetypeMaker
                                     {
                                         foreach (Control row in pnlC.Controls)
                                         {
-                                            if ((row.Tag as string) == "XY_XLT_ROW")
-                                            {
-                                                alreadyExists = true;
-                                                break;
-                                            }
+                                            string tag = row.Tag as string;
+                                            if (tag == "XY_XLT_ROW") hasXlt = true;
+                                            if (tag == "XY_CLOUD_ROW") hasCloud = true;
                                         }
                                     }
-                                    if (alreadyExists) break;
                                     if (secTitle == "辅助工具")
                                     {
                                         targetSec = secObj;
@@ -176,7 +174,7 @@ namespace XY_LinetypeMaker
                             }
                         }
 
-                        if (alreadyExists) return;
+                        if (hasXlt && hasCloud) return;
 
                         Action actXlt = delegate
                         {
@@ -188,21 +186,43 @@ namespace XY_LinetypeMaker
                             }
                         };
 
+                        Action actCloud = delegate
+                        {
+                            if (mSend != null) mSend.Invoke(ctrl, new object[] { "XYYX " });
+                            else
+                            {
+                                Document d = AcadApp.DocumentManager.MdiActiveDocument;
+                                if (d != null) d.SendStringToExecute("XYYX ", true, false, false);
+                            }
+                        };
+
                         string desc = "制作线型 (XLT / MAKELT)\n拾取任意波浪/弧线/折线图形或文字一键制作复杂线型，支持实时预览、自动编译SHX并加入新建图纸预设";
+                        string descCloud = "云线波浪 (XYYX / XYCLOUD)\n仿海龙零间隙实体云线/大小反弧波浪绘制，支持画矩形、画圆(A)、逐点(D)、选边线(X)，精确控制大/小弧直径与方向";
 
                         if (targetSec != null)
                         {
                             // 插入到现有的“辅助工具”分组
-                            mAdd.Invoke(ctrl, new object[] { targetSec, "〰️", "制作线型", "XLT", desc, actXlt });
-
-                            int newH = GetIntMember(targetSec, "ContentHeight");
                             Panel pnlC = GetMemberValue(targetSec, "ContentPanel") as Panel;
-                            if (pnlC != null)
+                            if (!hasXlt)
                             {
-                                if (pnlC.Controls.Count > 0)
+                                mAdd.Invoke(ctrl, new object[] { targetSec, "〰️", "制作线型", "XLT", desc, actXlt });
+                                if (pnlC != null && pnlC.Controls.Count > 0)
                                 {
                                     pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_XLT_ROW";
                                 }
+                            }
+                            if (!hasCloud)
+                            {
+                                mAdd.Invoke(ctrl, new object[] { targetSec, "☁️", "云线波浪", "XYYX", descCloud, actCloud });
+                                if (pnlC != null && pnlC.Controls.Count > 0)
+                                {
+                                    pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_CLOUD_ROW";
+                                }
+                            }
+
+                            int newH = GetIntMember(targetSec, "ContentHeight");
+                            if (pnlC != null)
+                            {
                                 if (newH > 0) pnlC.Height = newH;
                                 pnlC.Visible = true;
                             }
@@ -219,11 +239,22 @@ namespace XY_LinetypeMaker
                             object secLt = mCreate.Invoke(ctrl, new object[] { "线型工具", 1, true });
                             if (secLt != null)
                             {
-                                mAdd.Invoke(ctrl, new object[] { secLt, "〰️", "制作线型", "XLT", desc, actXlt });
                                 Panel pnlC = GetMemberValue(secLt, "ContentPanel") as Panel;
-                                if (pnlC != null && pnlC.Controls.Count > 0)
+                                if (!hasXlt)
                                 {
-                                    pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_XLT_ROW";
+                                    mAdd.Invoke(ctrl, new object[] { secLt, "〰️", "制作线型", "XLT", desc, actXlt });
+                                    if (pnlC != null && pnlC.Controls.Count > 0)
+                                    {
+                                        pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_XLT_ROW";
+                                    }
+                                }
+                                if (!hasCloud)
+                                {
+                                    mAdd.Invoke(ctrl, new object[] { secLt, "☁️", "云线波浪", "XYYX", descCloud, actCloud });
+                                    if (pnlC != null && pnlC.Controls.Count > 0)
+                                    {
+                                        pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_CLOUD_ROW";
+                                    }
                                 }
                                 mReg.Invoke(ctrl, new object[] { secLt });
                                 mRelayout.Invoke(ctrl, null);
@@ -435,6 +466,7 @@ namespace XY_LinetypeMaker
         public int ShapeNumber { get; set; }
         public string ShpSource { get; set; }
         public bool AutoLoadOnOpen { get; set; }
+        public bool HeadToTailMode { get; set; }
         public string CreatedAt { get; set; }
     }
 
@@ -536,6 +568,11 @@ namespace XY_LinetypeMaker
                     g.Segments.Add(new StrokeSegment(0, 0, 4, 0, -1.0));
                     g.Segments.Add(new StrokeSegment(4, 0, 6, 0, 1.0));
                     break;
+                case "WAVE_SCALLOP":
+                    g.SourceLabel = "内置模板: 同向连弧波浪 (云线花边 · 图二款)";
+                    g.BaseSpanX = 4.0;
+                    g.Segments.Add(new StrokeSegment(0, 0, 4, 0, -0.75));
+                    break;
                 case "ZIGZAG_SYM":
                     g.SourceLabel = "内置模板: 连续锯齿";
                     g.BaseSpanX = 4.0;
@@ -570,6 +607,256 @@ namespace XY_LinetypeMaker
             }
             g.RecalcBounds();
             return g;
+        }
+
+        public static List<StrokeSegment> OrderContinuousStrokes(List<StrokeSegment> input)
+        {
+            List<StrokeSegment> pool = new List<StrokeSegment>();
+            if (input == null) return pool;
+            foreach (StrokeSegment s in input)
+            {
+                if (Math.Abs(s.Bulge) > 1.0)
+                {
+                    pool.AddRange(SplitLargeArcIfNeeded(new Point2d(s.X0, s.Y0), new Point2d(s.X1, s.Y1), s.Bulge));
+                }
+                else
+                {
+                    pool.Add(s.Clone());
+                }
+            }
+
+            List<StrokeSegment> ordered = new List<StrokeSegment>();
+            double cx = 0, cy = 0;
+            while (pool.Count > 0)
+            {
+                int bestIdx = 0;
+                double bestDist = double.MaxValue;
+                bool bestRev = false;
+                for (int i = 0; i < pool.Count; i++)
+                {
+                    StrokeSegment cand = pool[i];
+                    double d0 = (cand.X0 - cx) * (cand.X0 - cx) + (cand.Y0 - cy) * (cand.Y0 - cy);
+                    if (d0 < bestDist)
+                    {
+                        bestDist = d0;
+                        bestIdx = i;
+                        bestRev = false;
+                    }
+                    double d1 = (cand.X1 - cx) * (cand.X1 - cx) + (cand.Y1 - cy) * (cand.Y1 - cy);
+                    if (d1 < bestDist)
+                    {
+                        bestDist = d1;
+                        bestIdx = i;
+                        bestRev = true;
+                    }
+                }
+                StrokeSegment chosen = pool[bestIdx];
+                pool.RemoveAt(bestIdx);
+                if (bestRev)
+                {
+                    chosen = new StrokeSegment(chosen.X1, chosen.Y1, chosen.X0, chosen.Y0, -chosen.Bulge);
+                }
+                ordered.Add(chosen);
+                cx = chosen.X1;
+                cy = chosen.Y1;
+            }
+            return ordered;
+        }
+
+        public static double GetEntityCurveLength(Entity ent)
+        {
+            Circle circle = ent as Circle;
+            if (circle != null) return 2.0 * Math.PI * circle.Radius;
+            Line line = ent as Line;
+            if (line != null) return line.Length;
+            Curve curve = ent as Curve;
+            if (curve != null)
+            {
+                try
+                {
+                    double d0 = curve.GetDistanceAtParameter(curve.StartParam);
+                    double d1 = curve.GetDistanceAtParameter(curve.EndParam);
+                    return Math.Max(0.0, d1 - d0);
+                }
+                catch { }
+            }
+            return 0.0;
+        }
+
+        public static List<Point3d> SampleCurveChordPoints(Entity ent, double targetPeriod, out bool isClosed, out double totalLen)
+        {
+            List<Point3d> pts = new List<Point3d>();
+            isClosed = false;
+            totalLen = GetEntityCurveLength(ent);
+            if (totalLen < 1e-6) return pts;
+
+            Circle circle = ent as Circle;
+            if (circle != null)
+            {
+                isClosed = true;
+                int count = Math.Max(6, (int)Math.Round(totalLen / Math.Max(targetPeriod, 0.1)));
+                CoordinateSystem3d cs = circle.Ecs.CoordinateSystem3d;
+                Vector3d xAxis = cs.Xaxis;
+                Vector3d yAxis = cs.Yaxis;
+                double r = circle.Radius;
+                for (int i = 0; i < count; i++)
+                {
+                    // 顺时针采样圆周，使模板 +Y 朝向圆外侧（与预览及图二一致）
+                    double ang = -2.0 * Math.PI * i / count;
+                    Point3d pt = circle.Center + xAxis * (r * Math.Cos(ang)) + yAxis * (r * Math.Sin(ang));
+                    pts.Add(pt);
+                }
+                return pts;
+            }
+
+            Line line = ent as Line;
+            if (line != null)
+            {
+                int count = Math.Max(1, (int)Math.Round(totalLen / Math.Max(targetPeriod, 0.1)));
+                for (int i = 0; i <= count; i++)
+                {
+                    double t = i / (double)count;
+                    pts.Add(new Point3d(
+                        line.StartPoint.X + (line.EndPoint.X - line.StartPoint.X) * t,
+                        line.StartPoint.Y + (line.EndPoint.Y - line.StartPoint.Y) * t,
+                        line.StartPoint.Z + (line.EndPoint.Z - line.StartPoint.Z) * t
+                    ));
+                }
+                return pts;
+            }
+
+            Curve curve = ent as Curve;
+            if (curve != null)
+            {
+                isClosed = curve.Closed;
+                int count = Math.Max(isClosed ? 6 : 1, (int)Math.Round(totalLen / Math.Max(targetPeriod, 0.1)));
+                double d0 = curve.GetDistanceAtParameter(curve.StartParam);
+                double d1 = curve.GetDistanceAtParameter(curve.EndParam);
+                int maxIdx = isClosed ? count - 1 : count;
+                for (int i = 0; i <= maxIdx; i++)
+                {
+                    if (i == 0)
+                    {
+                        pts.Add(curve.StartPoint);
+                    }
+                    else if (!isClosed && i == count)
+                    {
+                        pts.Add(curve.EndPoint);
+                    }
+                    else
+                    {
+                        double dist = d0 + (d1 - d0) * (i / (double)count);
+                        if (dist > d1 - 1e-7) dist = d1 - 1e-7;
+                        if (dist < d0) dist = d0;
+                        pts.Add(curve.GetPointAtDist(dist));
+                    }
+                }
+                return pts;
+            }
+
+            return pts;
+        }
+
+        public static List<Polyline> BuildMappedWavePolylines(IList<Point3d> pts, bool closedLoop, PatternGeometry geom, Entity templateStyle)
+        {
+            List<Polyline> result = new List<Polyline>();
+            if (pts == null || pts.Count < (closedLoop ? 3 : 2) || geom == null || geom.Segments.Count == 0)
+            {
+                return result;
+            }
+
+            List<StrokeSegment> ordered = OrderContinuousStrokes(geom.Segments);
+            if (ordered.Count == 0) return result;
+
+            double spanX = Math.Max(geom.BaseSpanX, 1e-6);
+            int chordCount = closedLoop ? pts.Count : pts.Count - 1;
+            double elev = pts[0].Z;
+
+            Polyline curPl = null;
+            Point2d firstStart = Point2d.Origin;
+            Point2d curEnd = Point2d.Origin;
+
+            for (int i = 0; i < chordCount; i++)
+            {
+                Point3d a = pts[i];
+                Point3d b = pts[(i + 1) % pts.Count];
+                double dx = b.X - a.X;
+                double dy = b.Y - a.Y;
+                double chordLen = Math.Sqrt(dx * dx + dy * dy);
+                if (chordLen < 1e-7) continue;
+
+                double ux = dx / chordLen;
+                double uy = dy / chordLen;
+                double vx = -uy;
+                double vy = ux;
+                double scale = chordLen / spanX;
+
+                foreach (StrokeSegment seg in ordered)
+                {
+                    Point2d w0 = new Point2d(
+                        a.X + (seg.X0 * ux + seg.Y0 * vx) * scale,
+                        a.Y + (seg.X0 * uy + seg.Y0 * vy) * scale
+                    );
+                    Point2d w1 = new Point2d(
+                        a.X + (seg.X1 * ux + seg.Y1 * vx) * scale,
+                        a.Y + (seg.X1 * uy + seg.Y1 * vy) * scale
+                    );
+
+                    if (curPl == null)
+                    {
+                        curPl = CreateStyledPolyline(templateStyle, elev);
+                        curPl.AddVertexAt(0, w0, seg.Bulge, 0, 0);
+                        firstStart = w0;
+                        curEnd = w1;
+                    }
+                    else if (w0.GetDistanceTo(curEnd) <= 1e-3)
+                    {
+                        curPl.AddVertexAt(curPl.NumberOfVertices, w0, seg.Bulge, 0, 0);
+                        curEnd = w1;
+                    }
+                    else
+                    {
+                        curPl.AddVertexAt(curPl.NumberOfVertices, curEnd, 0, 0, 0);
+                        result.Add(curPl);
+                        curPl = CreateStyledPolyline(templateStyle, elev);
+                        curPl.AddVertexAt(0, w0, seg.Bulge, 0, 0);
+                        firstStart = w0;
+                        curEnd = w1;
+                    }
+                }
+            }
+
+            if (curPl != null)
+            {
+                if (closedLoop && curEnd.GetDistanceTo(firstStart) <= 1e-3 && curPl.NumberOfVertices >= 2)
+                {
+                    curPl.Closed = true;
+                }
+                else
+                {
+                    curPl.AddVertexAt(curPl.NumberOfVertices, curEnd, 0, 0, 0);
+                }
+                result.Add(curPl);
+            }
+
+            return result;
+        }
+
+        private static Polyline CreateStyledPolyline(Entity templateStyle, double elev)
+        {
+            Polyline pl = new Polyline();
+            pl.Elevation = elev;
+            if (templateStyle != null)
+            {
+                try
+                {
+                    pl.LayerId = templateStyle.LayerId;
+                    pl.Color = templateStyle.Color;
+                    pl.LineWeight = templateStyle.LineWeight;
+                }
+                catch { }
+            }
+            return pl;
         }
     }
 
@@ -941,8 +1228,11 @@ namespace XY_LinetypeMaker
             if (maxExtent < 1e-4) maxExtent = 1.0;
 
             // 将最远坐标映射到整数 [-96, +96]，严格保证不超出 signed byte [-127, +127]
-            double gridScale = 96.0 / maxExtent;
-            if (spanX * gridScale < 4.0) gridScale = 4.0 / spanX;
+            // 同时令 spanX * gridScale 精确落到整数 targetGridSpan，消除小数取整导致的连接间隙
+            int targetGridSpan = (int)Math.Floor(96.0 * spanX / maxExtent);
+            if (targetGridSpan < 4) targetGridSpan = 4;
+            if (targetGridSpan > 96) targetGridSpan = 96;
+            double gridScale = targetGridSpan / spanX;
 
             // 展开超长直线为分段，使单步移动绝对不超 110
             List<StrokeSegment> ordered = OrderAndSubdivideStrokes(g.Segments, gridScale);
@@ -1054,7 +1344,7 @@ namespace XY_LinetypeMaker
                 outObj.ShapeName = cleanShapeName;
                 outObj.ShapeNumber = shapeNumber;
                 outObj.ShapeGridScale = gridScale;
-                outObj.ShapeUnitSpanX = spanX * gridScale;
+                outObj.ShapeUnitSpanX = curX > 0 ? (double)curX : (double)targetGridSpan;
                 outObj.ShxBytes = ms.ToArray();
                 outObj.ShpText = shpSb.ToString();
                 return outObj;
@@ -1178,13 +1468,14 @@ namespace XY_LinetypeMaker
             double halfTotalGap = gapPad + targetWidth * 0.5;
             double xOffset = -(targetWidth * 0.5);
 
-            string leadDash = dashLen > 0.01
+            // 首尾无留白/无前实线时使用 0 长度基点（消除 .00254 带来的微小间隙）
+            string leadDash = dashLen > 0.005
                 ? dashLen.ToString("0.####", CultureInfo.InvariantCulture)
-                : ".00254";
+                : (gapPad > 0.005 ? ".00254" : "0");
 
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "A,{0},-{1:0.####},[{2},{3},x={4:0.####},s={5:0.######}],-{1:0.####}",
+                "A,{0},-{1:0.####},[{2},{3},x={4:0.####},s={5:0.########}],-{1:0.####}",
                 leadDash,
                 halfTotalGap,
                 shapeName,
@@ -1631,6 +1922,7 @@ namespace XY_LinetypeMaker
     public class LinetypePreviewPanel : Panel
     {
         public bool IsTextMode { get; set; }
+        public bool IsHeadToTailMode { get; set; }
         public PatternGeometry Pattern { get; set; }
         public double TargetWidth { get; set; }
         public double DashLength { get; set; }
@@ -1672,18 +1964,23 @@ namespace XY_LinetypeMaker
                 g.DrawRectangle(borderPen, 0, 0, w - 1, h - 1);
             }
 
-            // 分隔上下两区：上方直线应用效果，下方圆环应用效果
-            int splitX = (int)(w * 0.62);
+            // 分隔左右两区：左侧直线应用效果，右侧圆弧/闭合环应用效果
+            int splitX = (int)(w * 0.60);
             using (Pen sepPen = new Pen(WinColor.FromArgb(35, 42, 54)))
             {
                 g.DrawLine(sepPen, splitX, 8, splitX, h - 8);
             }
 
+            string rightTitle = IsTextMode
+                ? "圆弧 / 闭合环预览"
+                : (IsHeadToTailMode ? "圆弧 / 闭合环预览 (首尾相连模式)" : "圆弧 / 闭合环预览 (常规线型)");
+
             using (WinFont lblFont = new WinFont("Microsoft YaHei UI", 8F))
             using (Brush lblBrush = new SolidBrush(WinColor.FromArgb(130, 145, 170)))
+            using (Brush htBrush = new SolidBrush(WinColor.FromArgb(125, 211, 252)))
             {
                 g.DrawString("直线连续效果预览", lblFont, lblBrush, 10, 6);
-                g.DrawString("圆弧 / 闭合环预览", lblFont, lblBrush, splitX + 10, 6);
+                g.DrawString(rightTitle, lblFont, (!IsTextMode && IsHeadToTailMode) ? htBrush : lblBrush, splitX + 10, 6);
             }
 
             // 计算每周期在屏幕上的像素尺度
@@ -1700,8 +1997,8 @@ namespace XY_LinetypeMaker
             // 绘制右侧圆形转弯预览
             g.SetClip(new Rectangle(splitX + 6, 22, w - splitX - 12, h - 28));
             float cx = splitX + (w - splitX) * 0.5f;
-            float cy = h * 0.54f;
-            float radius = Math.Min((w - splitX) * 0.34f, h * 0.34f);
+            float cy = h * 0.55f;
+            float radius = Math.Min((w - splitX) * 0.32f, h * 0.31f);
             DrawCircularPreview(g, cx, cy, radius, pxPerUnit);
             g.ResetClip();
         }
@@ -1713,6 +2010,10 @@ namespace XY_LinetypeMaker
                 double estW = ShxBinaryCompiler.EstimateTextWidthUnits(TextLabel, TextHeight);
                 double dash = DashLength > 0.01 ? DashLength : 12.0;
                 return dash + estW + GapPad * 2.0;
+            }
+            if (IsHeadToTailMode)
+            {
+                return Math.Max(TargetWidth, 0.2);
             }
             double d = DashLength > 0.01 ? DashLength : 0.0;
             return d + Math.Max(TargetWidth, 0.2) + GapPad * 2.0;
@@ -1783,26 +2084,36 @@ namespace XY_LinetypeMaker
         private void DrawCircularPreview(Graphics g, float cx, float cy, float radius, double pxPerUnit)
         {
             double circum = 2.0 * Math.PI * radius;
-            double periodPx = GetWorldPeriod() * pxPerUnit * 0.85;
-            int count = Math.Max(6, Math.Min(64, (int)Math.Round(circum / Math.Max(periodPx, 8.0))));
+            bool headToTail = !IsTextMode && IsHeadToTailMode;
+            double periodPx = GetWorldPeriod() * pxPerUnit * (headToTail ? 0.55 : 0.85);
+            int minCount = headToTail ? 10 : 6;
+            int count = Math.Max(minCount, Math.Min(64, (int)Math.Round(circum / Math.Max(periodPx, 6.0))));
             double unitPeriodArc = circum / count;
             double scale = unitPeriodArc / Math.Max(GetWorldPeriod(), 1e-4);
 
+            // 绘制辅助参考基准圆（与左侧直线中心虚线呼应）
+            using (Pen refCirclePen = new Pen(WinColor.FromArgb(30, 59, 130, 246), 1F))
+            {
+                refCirclePen.DashStyle = DashStyle.Dot;
+                g.DrawEllipse(refCirclePen, cx - radius, cy - radius, radius * 2, radius * 2);
+            }
+
             using (Pen linePen = new Pen(WinColor.FromArgb(96, 165, 250), 1.35F))
             {
+                double segAng = 2.0 * Math.PI / count;
                 for (int i = 0; i < count; i++)
                 {
-                    double aStart = -Math.PI * 0.5 + i * (2.0 * Math.PI / count);
+                    double aStart = -Math.PI * 0.5 + i * segAng;
                     if (IsTextMode)
                     {
                         double dash = (DashLength > 0.01 ? DashLength : 12.0) * scale;
                         double estW = ShxBinaryCompiler.EstimateTextWidthUnits(TextLabel, TextHeight) * scale;
                         double gap = GapPad * scale;
                         double total = dash + gap * 2 + estW;
-                        double sweepDash = (dash / total) * (2.0 * Math.PI / count);
+                        double sweepDash = (dash / total) * segAng;
 
                         DrawCircleArcPx(g, linePen, cx, cy, radius, aStart, sweepDash);
-                        double midAng = aStart + sweepDash + ((gap + estW * 0.5) / total) * (2.0 * Math.PI / count);
+                        double midAng = aStart + sweepDash + ((gap + estW * 0.5) / total) * segAng;
                         float tx = (float)(cx + radius * Math.Cos(midAng));
                         float ty = (float)(cy + radius * Math.Sin(midAng));
 
@@ -1819,24 +2130,43 @@ namespace XY_LinetypeMaker
                         }
                         g.Restore(st);
                     }
+                    else if (headToTail)
+                    {
+                        // 首尾相连模式：相邻周期沿圆周弦端点精准首尾相接，无间隙断口（类似图二）
+                        double aEnd = aStart + segAng;
+                        double x0 = cx + radius * Math.Cos(aStart);
+                        double y0 = cy + radius * Math.Sin(aStart);
+                        double x1 = cx + radius * Math.Cos(aEnd);
+                        double y1 = cy + radius * Math.Sin(aEnd);
+                        double chordLen = Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+                        double chordAng = Math.Atan2(y1 - y0, x1 - x0);
+                        if (Pattern != null && Pattern.Segments.Count > 0)
+                        {
+                            DrawPatternTransformed(g, linePen, Pattern, x0, y0, chordAng, chordLen / Math.Max(Pattern.BaseSpanX, 1e-6));
+                        }
+                    }
                     else
                     {
                         double d = DashLength > 0.01 ? DashLength : 0.0;
                         double pW = Math.Max(TargetWidth, 0.2);
                         double total = d + GapPad * 2 + pW;
-                        double segAng = (2.0 * Math.PI / count);
                         if (d > 0.01)
                         {
                             DrawCircleArcPx(g, linePen, cx, cy, radius, aStart, (d / total) * segAng);
                         }
-                        double pAng = aStart + ((d + GapPad) / total) * segAng;
+                        double pAngStart = aStart + ((d + GapPad) / total) * segAng;
+                        double pAngSpan = (pW / total) * segAng;
+                        double pMidAng = pAngStart + pAngSpan * 0.5;
                         double pWidthPx = (pW / total) * unitPeriodArc;
                         if (Pattern != null && Pattern.Segments.Count > 0)
                         {
-                            double tanAng = pAng + Math.PI * 0.5;
-                            float px = (float)(cx + radius * Math.Cos(pAng));
-                            float py = (float)(cy + radius * Math.Sin(pAng));
-                            DrawPatternTransformed(g, linePen, Pattern, px, py, tanAng, pWidthPx / Math.Max(Pattern.BaseSpanX, 1e-6));
+                            // 与 AutoCAD x=-W/2 一致：以图元中点对齐圆弧切点
+                            double tanAng = pMidAng + Math.PI * 0.5;
+                            double mx = cx + radius * Math.Cos(pMidAng);
+                            double my = cy + radius * Math.Sin(pMidAng);
+                            double ox = mx - (pWidthPx * 0.5) * Math.Cos(tanAng);
+                            double oy = my - (pWidthPx * 0.5) * Math.Sin(tanAng);
+                            DrawPatternTransformed(g, linePen, Pattern, ox, oy, tanAng, pWidthPx / Math.Max(Pattern.BaseSpanX, 1e-6));
                         }
                     }
                 }
@@ -1895,8 +2225,18 @@ namespace XY_LinetypeMaker
     // =========================================================================
     public class LinetypeMakerForm : Form
     {
+        private enum PostBuildAction
+        {
+            None,
+            DrawTest,
+            ApplyToEntities
+        }
+
         private readonly Document _doc;
         private PatternGeometry _currentGeom;
+        private decimal _savedDash = 0m;
+        private decimal _savedGap = 0m;
+        private bool _updatingDims = false;
 
         // UI 控件
         private RadioButton rbModeShape;
@@ -1907,12 +2247,18 @@ namespace XY_LinetypeMaker
         private ComboBox cmbTemplate;
         private Label lblPickedInfo;
         private CheckBox chkSnapEnds;
+        private RadioButton rbConnectNormal;
+        private RadioButton rbConnectHeadToTail;
 
         private TextBox txtLtName;
         private TextBox txtLtDesc;
         private NumericUpDown numPeriodWidth;
         private NumericUpDown numShapeDash;
         private NumericUpDown numShapeGap;
+        private NumericUpDown numArc1Dia;
+        private NumericUpDown numArc2Dia;
+        private NumericUpDown numWaveHeight;
+        private Label lblDimHint;
 
         private TextBox txtTextLabel;
         private ComboBox cmbTextStyle;
@@ -1934,14 +2280,15 @@ namespace XY_LinetypeMaker
             _currentGeom = LinetypeGeometryHelper.CreateBuiltInTemplate("WAVE_ASYM");
             BuildUI();
             LoadDrawingTextStyles();
+            SyncDimControlsFromGeom();
             SyncPreviewAndFormula();
         }
 
         private void BuildUI()
         {
             Text = "XY 工具箱 · 制作线型工坊 (XLT)";
-            Size = new Size(640, 685);
-            MinimumSize = new Size(620, 660);
+            Size = new Size(680, 720);
+            MinimumSize = new Size(680, 720);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -1965,7 +2312,7 @@ namespace XY_LinetypeMaker
             pnlTop.Controls.Add(lblHead);
 
             Label lblSub = new Label();
-            lblSub.Text = "拾取图元或内置波浪模板，一键编译 SHX + 写入线型库 + 永久预设到新建图纸下拉框";
+            lblSub.Text = "拾取图元或内置波浪模板，一键编译 SHX + 写入线型库 + 支持圆弧首尾相连模式";
             lblSub.Font = new WinFont("Microsoft YaHei UI", 8.2F);
             lblSub.ForeColor = WinColor.FromArgb(148, 163, 184);
             lblSub.Location = new Point(18, 27);
@@ -1975,7 +2322,7 @@ namespace XY_LinetypeMaker
             // 2. 模式切换栏
             Panel pnlMode = new Panel();
             pnlMode.Location = new Point(14, 58);
-            pnlMode.Size = new Size(596, 36);
+            pnlMode.Size = new Size(636, 36);
             pnlMode.BackColor = WinColor.FromArgb(30, 35, 45);
             Controls.Add(pnlMode);
 
@@ -1991,7 +2338,7 @@ namespace XY_LinetypeMaker
 
             rbModeText = new RadioButton();
             rbModeText.Text = "文字管线线型 (如 ---- 给水 ---- / 强电)";
-            rbModeText.Location = new Point(300, 8);
+            rbModeText.Location = new Point(320, 8);
             rbModeText.AutoSize = true;
             rbModeText.ForeColor = WinColor.FromArgb(203, 213, 225);
             rbModeText.Font = new WinFont("Microsoft YaHei UI", 9.2F);
@@ -2001,25 +2348,25 @@ namespace XY_LinetypeMaker
             // 3. 基本名称行（共有）
             int y = 104;
             AddLabel("线型名称:", 16, y + 3);
-            txtLtName = AddTextBox("WAVE_CUSTOM", 84, y, 165);
+            txtLtName = AddTextBox("WAVE_CUSTOM", 84, y, 175);
             txtLtName.TextChanged += delegate { SyncPreviewAndFormula(); };
 
-            AddLabel("线型说明:", 264, y + 3);
-            txtLtDesc = AddTextBox("Custom Wave ~~~~~~~~~~~~", 332, y, 276);
+            AddLabel("线型说明:", 274, y + 3);
+            txtLtDesc = AddTextBox("Custom Wave ~~~~~~~~~~~~", 342, y, 308);
             txtLtDesc.TextChanged += delegate { SyncPreviewAndFormula(); };
 
             // 4A. 图形线型配置面板
             y = 138;
             pnlShapeConfig = new Panel();
             pnlShapeConfig.Location = new Point(14, y);
-            pnlShapeConfig.Size = new Size(596, 128);
+            pnlShapeConfig.Size = new Size(636, 182);
             pnlShapeConfig.BackColor = WinColor.FromArgb(28, 32, 40);
             Controls.Add(pnlShapeConfig);
 
             Button btnPickCad = new Button();
             btnPickCad.Text = "🎯 从图纸拾取图元";
             btnPickCad.Location = new Point(12, 10);
-            btnPickCad.Size = new Size(160, 32);
+            btnPickCad.Size = new Size(156, 32);
             btnPickCad.FlatStyle = FlatStyle.Flat;
             btnPickCad.BackColor = WinColor.FromArgb(37, 99, 235);
             btnPickCad.ForeColor = WinColor.White;
@@ -2031,8 +2378,8 @@ namespace XY_LinetypeMaker
 
             Button btnDrawSample = new Button();
             btnDrawSample.Text = "✏️ 插入当前波浪示例到图面";
-            btnDrawSample.Location = new Point(180, 10);
-            btnDrawSample.Size = new Size(168, 32);
+            btnDrawSample.Location = new Point(176, 10);
+            btnDrawSample.Size = new Size(188, 32);
             btnDrawSample.FlatStyle = FlatStyle.Flat;
             btnDrawSample.BackColor = WinColor.FromArgb(45, 53, 68);
             btnDrawSample.ForeColor = WinColor.FromArgb(226, 232, 240);
@@ -2041,14 +2388,15 @@ namespace XY_LinetypeMaker
             btnDrawSample.Click += delegate { OnInsertPatternSampleToCad(); };
             pnlShapeConfig.Controls.Add(btnDrawSample);
 
-            AddLabelTo(pnlShapeConfig, "内置模板:", 360, 17);
+            AddLabelTo(pnlShapeConfig, "内置模板:", 374, 17);
             cmbTemplate = new ComboBox();
             cmbTemplate.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbTemplate.Location = new Point(422, 13);
-            cmbTemplate.Size = new Size(162, 26);
+            cmbTemplate.Location = new Point(436, 13);
+            cmbTemplate.Size = new Size(188, 26);
             cmbTemplate.BackColor = WinColor.FromArgb(20, 23, 29);
             cmbTemplate.ForeColor = WinColor.White;
             cmbTemplate.Items.Add("大小反弧波浪 (图例同款)");
+            cmbTemplate.Items.Add("同向连弧波浪 (云线花边 · 图二款)");
             cmbTemplate.Items.Add("对称圆弧波浪 (WAVE)");
             cmbTemplate.Items.Add("平缓圆弧波浪 (WAVE_FLAT)");
             cmbTemplate.Items.Add("连续锯齿 (/\\)");
@@ -2061,31 +2409,32 @@ namespace XY_LinetypeMaker
             lblPickedInfo = new Label();
             lblPickedInfo.Text = "当前源: " + _currentGeom.SourceLabel;
             lblPickedInfo.ForeColor = WinColor.FromArgb(125, 211, 252);
-            lblPickedInfo.Location = new Point(12, 50);
-            lblPickedInfo.Size = new Size(370, 18);
+            lblPickedInfo.Location = new Point(12, 48);
+            lblPickedInfo.Size = new Size(400, 18);
             pnlShapeConfig.Controls.Add(lblPickedInfo);
 
             chkSnapEnds = new CheckBox();
             chkSnapEnds.Text = "自动对齐首尾至水平基线";
             chkSnapEnds.Checked = true;
             chkSnapEnds.ForeColor = WinColor.FromArgb(203, 213, 225);
-            chkSnapEnds.Location = new Point(390, 48);
+            chkSnapEnds.Location = new Point(422, 46);
             chkSnapEnds.AutoSize = true;
             pnlShapeConfig.Controls.Add(chkSnapEnds);
 
-            AddLabelTo(pnlShapeConfig, "图案周期宽:", 12, 86);
-            numPeriodWidth = AddNumericTo(pnlShapeConfig, 90, 82, 82, 0.5m, 500m, 18.0m, 2);
+            AddLabelTo(pnlShapeConfig, "图案周期宽:", 12, 78);
+            numPeriodWidth = AddNumericRawTo(pnlShapeConfig, 90, 74, 82, 0.1m, 100000m, 18.0m, 2, 1m);
+            numPeriodWidth.ValueChanged += delegate { OnPeriodWidthChanged(); };
 
-            AddLabelTo(pnlShapeConfig, "前实线段长:", 192, 86);
-            numShapeDash = AddNumericTo(pnlShapeConfig, 270, 82, 76, 0m, 500m, 0m, 2);
+            AddLabelTo(pnlShapeConfig, "前实线段长:", 196, 78);
+            numShapeDash = AddNumericTo(pnlShapeConfig, 274, 74, 76, 0m, 100000m, 0m, 2);
 
-            AddLabelTo(pnlShapeConfig, "左右留白:", 366, 86);
-            numShapeGap = AddNumericTo(pnlShapeConfig, 434, 82, 76, 0m, 200m, 0m, 2);
+            AddLabelTo(pnlShapeConfig, "左右留白:", 372, 78);
+            numShapeGap = AddNumericTo(pnlShapeConfig, 440, 74, 76, 0m, 50000m, 0m, 2);
 
             Button btnFlipY = new Button();
             btnFlipY.Text = "上下镜像";
-            btnFlipY.Location = new Point(518, 81);
-            btnFlipY.Size = new Size(66, 26);
+            btnFlipY.Location = new Point(536, 73);
+            btnFlipY.Size = new Size(86, 26);
             btnFlipY.FlatStyle = FlatStyle.Flat;
             btnFlipY.BackColor = WinColor.FromArgb(45, 53, 68);
             btnFlipY.ForeColor = WinColor.White;
@@ -2094,15 +2443,54 @@ namespace XY_LinetypeMaker
             btnFlipY.Click += delegate { OnFlipPatternY(); };
             pnlShapeConfig.Controls.Add(btnFlipY);
 
+            AddLabelTo(pnlShapeConfig, "主弧直径:", 12, 113);
+            numArc1Dia = AddNumericRawTo(pnlShapeConfig, 90, 109, 82, 0.01m, 100000m, 12.0m, 2, 1m);
+            numArc1Dia.ValueChanged += delegate { OnArcDiametersChanged(); };
+
+            AddLabelTo(pnlShapeConfig, "副弧直径:", 196, 113);
+            numArc2Dia = AddNumericRawTo(pnlShapeConfig, 274, 109, 76, 0m, 100000m, 6.0m, 2, 1m);
+            numArc2Dia.ValueChanged += delegate { OnArcDiametersChanged(); };
+
+            AddLabelTo(pnlShapeConfig, "波高/矢高:", 372, 113);
+            numWaveHeight = AddNumericRawTo(pnlShapeConfig, 440, 109, 76, 0.01m, 50000m, 9.0m, 2, 0.5m);
+            numWaveHeight.ValueChanged += delegate { OnWaveHeightChanged(); };
+
+            lblDimHint = new Label();
+            lblDimHint.Text = "周期=主+副弧";
+            lblDimHint.ForeColor = WinColor.FromArgb(148, 163, 184);
+            lblDimHint.Font = new WinFont("Microsoft YaHei UI", 8F);
+            lblDimHint.Location = new Point(526, 113);
+            lblDimHint.Size = new Size(102, 18);
+            pnlShapeConfig.Controls.Add(lblDimHint);
+
+            AddLabelTo(pnlShapeConfig, "连接模式:", 12, 149);
+            rbConnectNormal = new RadioButton();
+            rbConnectNormal.Text = "常规线型模式 (可设实线/留白)";
+            rbConnectNormal.Checked = true;
+            rbConnectNormal.Location = new Point(90, 147);
+            rbConnectNormal.AutoSize = true;
+            rbConnectNormal.ForeColor = WinColor.FromArgb(203, 213, 225);
+            rbConnectNormal.CheckedChanged += delegate { OnConnectModeChanged(); };
+            pnlShapeConfig.Controls.Add(rbConnectNormal);
+
+            rbConnectHeadToTail = new RadioButton();
+            rbConnectHeadToTail.Text = "首尾相连实体模式 (圆/弧/线零间隙，类似图二)";
+            rbConnectHeadToTail.Location = new Point(304, 147);
+            rbConnectHeadToTail.AutoSize = true;
+            rbConnectHeadToTail.ForeColor = WinColor.FromArgb(147, 197, 253);
+            rbConnectHeadToTail.Font = new WinFont("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            rbConnectHeadToTail.CheckedChanged += delegate { OnConnectModeChanged(); };
+            pnlShapeConfig.Controls.Add(rbConnectHeadToTail);
+
             // 4B. 文字线型配置面板
             pnlTextConfig = new Panel();
             pnlTextConfig.Location = new Point(14, y);
-            pnlTextConfig.Size = new Size(596, 128);
+            pnlTextConfig.Size = new Size(636, 182);
             pnlTextConfig.BackColor = WinColor.FromArgb(28, 32, 40);
             pnlTextConfig.Visible = false;
             Controls.Add(pnlTextConfig);
 
-            AddLabelTo(pnlTextConfig, "快捷标签:", 12, 16);
+            AddLabelTo(pnlTextConfig, "快捷标签:", 12, 20);
             string[] quickLabels = new string[] { "给水", "排水", "强电", "弱电", "消防", "空调" };
             int qx = 80;
             foreach (string ql in quickLabels)
@@ -2110,7 +2498,7 @@ namespace XY_LinetypeMaker
                 string captured = ql;
                 Button b = new Button();
                 b.Text = captured;
-                b.Location = new Point(qx, 11);
+                b.Location = new Point(qx, 15);
                 b.Size = new Size(52, 26);
                 b.FlatStyle = FlatStyle.Flat;
                 b.BackColor = WinColor.FromArgb(45, 53, 68);
@@ -2122,10 +2510,10 @@ namespace XY_LinetypeMaker
                 qx += 58;
             }
 
-            AddLabelTo(pnlTextConfig, "标注文字:", 12, 52);
+            AddLabelTo(pnlTextConfig, "标注文字:", 12, 62);
             txtTextLabel = new TextBox();
             txtTextLabel.Text = "给水";
-            txtTextLabel.Location = new Point(80, 48);
+            txtTextLabel.Location = new Point(80, 58);
             txtTextLabel.Size = new Size(140, 24);
             txtTextLabel.BackColor = WinColor.FromArgb(18, 21, 27);
             txtTextLabel.ForeColor = WinColor.White;
@@ -2133,33 +2521,33 @@ namespace XY_LinetypeMaker
             txtTextLabel.TextChanged += delegate { SyncPreviewAndFormula(); };
             pnlTextConfig.Controls.Add(txtTextLabel);
 
-            AddLabelTo(pnlTextConfig, "文字样式:", 240, 52);
+            AddLabelTo(pnlTextConfig, "文字样式:", 240, 62);
             cmbTextStyle = new ComboBox();
             cmbTextStyle.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbTextStyle.Location = new Point(308, 49);
+            cmbTextStyle.Location = new Point(308, 59);
             cmbTextStyle.Size = new Size(140, 26);
             cmbTextStyle.BackColor = WinColor.FromArgb(18, 21, 27);
             cmbTextStyle.ForeColor = WinColor.White;
             cmbTextStyle.SelectedIndexChanged += delegate { SyncPreviewAndFormula(); };
             pnlTextConfig.Controls.Add(cmbTextStyle);
 
-            AddLabelTo(pnlTextConfig, "字高:", 12, 88);
-            numTextHeight = AddNumericTo(pnlTextConfig, 80, 84, 76, 0.5m, 200m, 2.5m, 2);
+            AddLabelTo(pnlTextConfig, "字高:", 12, 102);
+            numTextHeight = AddNumericTo(pnlTextConfig, 80, 98, 76, 0.5m, 200m, 2.5m, 2);
 
-            AddLabelTo(pnlTextConfig, "实线段长:", 192, 88);
-            numTextDash = AddNumericTo(pnlTextConfig, 264, 84, 80, 1m, 500m, 15.0m, 2);
+            AddLabelTo(pnlTextConfig, "实线段长:", 192, 102);
+            numTextDash = AddNumericTo(pnlTextConfig, 264, 98, 80, 1m, 500m, 15.0m, 2);
 
-            AddLabelTo(pnlTextConfig, "文字留白:", 366, 88);
-            numTextGap = AddNumericTo(pnlTextConfig, 434, 84, 76, 0.2m, 100m, 1.5m, 2);
+            AddLabelTo(pnlTextConfig, "文字留白:", 366, 102);
+            numTextGap = AddNumericTo(pnlTextConfig, 434, 98, 76, 0.2m, 100m, 1.5m, 2);
 
             // 5. 实时双视口预览区
-            y = 276;
+            y = 328;
             pnlPreview = new LinetypePreviewPanel();
             pnlPreview.Location = new Point(14, y);
-            pnlPreview.Size = new Size(596, 165);
+            pnlPreview.Size = new Size(636, 152);
             Controls.Add(pnlPreview);
 
-            y = 446;
+            y = 486;
             AddLabel("预览缩放:", 16, y + 5);
             trkPreviewZoom = new TrackBar();
             trkPreviewZoom.Minimum = 3;
@@ -2180,24 +2568,24 @@ namespace XY_LinetypeMaker
             txtFormulaPreview = new TextBox();
             txtFormulaPreview.ReadOnly = true;
             txtFormulaPreview.Location = new Point(358, y + 2);
-            txtFormulaPreview.Size = new Size(252, 24);
+            txtFormulaPreview.Size = new Size(292, 24);
             txtFormulaPreview.BackColor = WinColor.FromArgb(16, 19, 25);
             txtFormulaPreview.ForeColor = WinColor.FromArgb(134, 239, 172);
             txtFormulaPreview.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(txtFormulaPreview);
 
             // 6. 选项与发布操作区
-            y = 486;
+            y = 522;
             Panel pnlOpts = new Panel();
             pnlOpts.Location = new Point(14, y);
-            pnlOpts.Size = new Size(596, 78);
+            pnlOpts.Size = new Size(636, 76);
             pnlOpts.BackColor = WinColor.FromArgb(28, 32, 40);
             Controls.Add(pnlOpts);
 
             chkWriteSysLib = new CheckBox();
             chkWriteSysLib.Text = "写入当前生效线型库 (acadiso.lin / acad.lin 并同步 SHX 到支持目录)";
             chkWriteSysLib.Checked = true;
-            chkWriteSysLib.Location = new Point(14, 10);
+            chkWriteSysLib.Location = new Point(14, 9);
             chkWriteSysLib.AutoSize = true;
             pnlOpts.Controls.Add(chkWriteSysLib);
 
@@ -2205,23 +2593,23 @@ namespace XY_LinetypeMaker
             chkAutoPreset.Text = "加入 XY 永久预设（每次新建图纸 / 打开任意旧图自动加载到线型下拉框）";
             chkAutoPreset.Checked = true;
             chkAutoPreset.ForeColor = WinColor.FromArgb(147, 197, 253);
-            chkAutoPreset.Location = new Point(14, 32);
+            chkAutoPreset.Location = new Point(14, 31);
             chkAutoPreset.AutoSize = true;
             pnlOpts.Controls.Add(chkAutoPreset);
 
             chkApplySelection = new CheckBox();
             chkApplySelection.Text = "生成后把此线型设为当前线型（直接画线即为该线型）";
             chkApplySelection.Checked = false;
-            chkApplySelection.Location = new Point(14, 54);
+            chkApplySelection.Location = new Point(14, 53);
             chkApplySelection.AutoSize = true;
             pnlOpts.Controls.Add(chkApplySelection);
 
             // 7. 底部操作按钮
-            y = 578;
+            y = 610;
             Button btnManage = new Button();
-            btnManage.Text = "📂 管理已做预设";
+            btnManage.Text = "📂 管理预设";
             btnManage.Location = new Point(14, y);
-            btnManage.Size = new Size(146, 38);
+            btnManage.Size = new Size(102, 38);
             btnManage.FlatStyle = FlatStyle.Flat;
             btnManage.BackColor = WinColor.FromArgb(45, 53, 68);
             btnManage.ForeColor = WinColor.White;
@@ -2231,34 +2619,46 @@ namespace XY_LinetypeMaker
             Controls.Add(btnManage);
 
             Button btnDrawTest = new Button();
-            btnDrawTest.Text = "📏 生成并画测试线";
-            btnDrawTest.Location = new Point(170, y);
-            btnDrawTest.Size = new Size(156, 38);
+            btnDrawTest.Text = "📏 画测试线/圆";
+            btnDrawTest.Location = new Point(124, y);
+            btnDrawTest.Size = new Size(118, 38);
             btnDrawTest.FlatStyle = FlatStyle.Flat;
             btnDrawTest.BackColor = WinColor.FromArgb(30, 64, 175);
             btnDrawTest.ForeColor = WinColor.White;
             btnDrawTest.FlatAppearance.BorderSize = 0;
             btnDrawTest.Cursor = Cursors.Hand;
-            btnDrawTest.Click += delegate { ExecuteBuildAndLoad(true); };
+            btnDrawTest.Click += delegate { ExecuteBuildAndLoad(PostBuildAction.DrawTest); };
             Controls.Add(btnDrawTest);
+
+            Button btnApplyCurves = new Button();
+            btnApplyCurves.Text = "🎯 应用到圆/弧/线";
+            btnApplyCurves.Location = new Point(250, y);
+            btnApplyCurves.Size = new Size(134, 38);
+            btnApplyCurves.FlatStyle = FlatStyle.Flat;
+            btnApplyCurves.BackColor = WinColor.FromArgb(14, 116, 144);
+            btnApplyCurves.ForeColor = WinColor.White;
+            btnApplyCurves.FlatAppearance.BorderSize = 0;
+            btnApplyCurves.Cursor = Cursors.Hand;
+            btnApplyCurves.Click += delegate { ExecuteBuildAndLoad(PostBuildAction.ApplyToEntities); };
+            Controls.Add(btnApplyCurves);
 
             Button btnBuild = new Button();
             btnBuild.Text = "🚀 生成并加载到图纸";
-            btnBuild.Location = new Point(336, y);
-            btnBuild.Size = new Size(184, 38);
+            btnBuild.Location = new Point(392, y);
+            btnBuild.Size = new Size(180, 38);
             btnBuild.FlatStyle = FlatStyle.Flat;
             btnBuild.BackColor = WinColor.FromArgb(22, 163, 74);
             btnBuild.ForeColor = WinColor.White;
             btnBuild.FlatAppearance.BorderSize = 0;
             btnBuild.Font = new WinFont("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
             btnBuild.Cursor = Cursors.Hand;
-            btnBuild.Click += delegate { ExecuteBuildAndLoad(false); };
+            btnBuild.Click += delegate { ExecuteBuildAndLoad(PostBuildAction.None); };
             Controls.Add(btnBuild);
 
             Button btnClose = new Button();
             btnClose.Text = "关闭";
-            btnClose.Location = new Point(530, y);
-            btnClose.Size = new Size(80, 38);
+            btnClose.Location = new Point(580, y);
+            btnClose.Size = new Size(70, 38);
             btnClose.FlatStyle = FlatStyle.Flat;
             btnClose.BackColor = WinColor.FromArgb(40, 46, 58);
             btnClose.ForeColor = WinColor.FromArgb(203, 213, 225);
@@ -2302,17 +2702,23 @@ namespace XY_LinetypeMaker
 
         private NumericUpDown AddNumericTo(Panel p, int x, int y, int w, decimal min, decimal max, decimal val, int dec)
         {
+            NumericUpDown num = AddNumericRawTo(p, x, y, w, min, max, val, dec, 0.5m);
+            num.ValueChanged += delegate { SyncPreviewAndFormula(); };
+            return num;
+        }
+
+        private NumericUpDown AddNumericRawTo(Panel p, int x, int y, int w, decimal min, decimal max, decimal val, int dec, decimal inc)
+        {
             NumericUpDown num = new NumericUpDown();
             num.Location = new Point(x, y);
             num.Size = new Size(w, 24);
             num.Minimum = min;
             num.Maximum = max;
             num.DecimalPlaces = dec;
-            num.Increment = 0.5m;
-            num.Value = val;
+            num.Increment = inc;
+            num.Value = ClampNumeric(num, val);
             num.BackColor = WinColor.FromArgb(18, 21, 27);
             num.ForeColor = WinColor.White;
-            num.ValueChanged += delegate { SyncPreviewAndFormula(); };
             p.Controls.Add(num);
             return num;
         }
@@ -2388,17 +2794,233 @@ namespace XY_LinetypeMaker
             decimal w = 18.0m;
 
             if (idx == 0) { key = "WAVE_ASYM"; name = "XY_WAVE_ASYM"; desc = "大小反弧波浪 ~~~~~~~~~~"; w = 18.0m; }
-            else if (idx == 1) { key = "WAVE_SYM"; name = "XY_WAVE_SYM"; desc = "对称波浪 ~~~~~~~~~~~~"; w = 16.0m; }
-            else if (idx == 2) { key = "WAVE_FLAT"; name = "XY_WAVE_FLAT"; desc = "平缓波浪 ~~~~~~~~~~~~"; w = 16.0m; }
-            else if (idx == 3) { key = "ZIGZAG_SYM"; name = "XY_ZIGZAG"; desc = "连续锯齿 /\\/\\/\\/\\/\\"; w = 12.0m; }
-            else if (idx == 4) { key = "BATTING"; name = "XY_BATTING"; desc = "保温绵线 SSSSSSSSS"; w = 12.0m; }
-            else if (idx == 5) { key = "BREAK_MARK"; name = "XY_BREAK"; desc = "折断线 --/\\--"; w = 16.0m; }
+            else if (idx == 1) { key = "WAVE_SCALLOP"; name = "XY_WAVE_SCALLOP"; desc = "同向连弧波浪 ~~~~~~~~~~"; w = 12.0m; }
+            else if (idx == 2) { key = "WAVE_SYM"; name = "XY_WAVE_SYM"; desc = "对称波浪 ~~~~~~~~~~~~"; w = 16.0m; }
+            else if (idx == 3) { key = "WAVE_FLAT"; name = "XY_WAVE_FLAT"; desc = "平缓波浪 ~~~~~~~~~~~~"; w = 16.0m; }
+            else if (idx == 4) { key = "ZIGZAG_SYM"; name = "XY_ZIGZAG"; desc = "连续锯齿 /\\/\\/\\/\\/\\"; w = 12.0m; }
+            else if (idx == 5) { key = "BATTING"; name = "XY_BATTING"; desc = "保温绵线 SSSSSSSSS"; w = 12.0m; }
+            else if (idx == 6) { key = "BREAK_MARK"; name = "XY_BREAK"; desc = "折断线 --/\\--"; w = 16.0m; }
 
             _currentGeom = LinetypeGeometryHelper.CreateBuiltInTemplate(key);
             lblPickedInfo.Text = "当前源: " + _currentGeom.SourceLabel;
             txtLtName.Text = name;
             txtLtDesc.Text = desc;
+            _updatingDims = true;
             numPeriodWidth.Value = ClampNumeric(numPeriodWidth, w);
+            _updatingDims = false;
+            if (key == "WAVE_SCALLOP" && rbConnectHeadToTail != null && !rbConnectHeadToTail.Checked)
+            {
+                rbConnectHeadToTail.Checked = true;
+            }
+            SyncDimControlsFromGeom();
+            SyncPreviewAndFormula();
+        }
+
+        private void InspectPatternArcs(PatternGeometry geom, out int arcType, out double d1, out double d2, out double totalHeight)
+        {
+            arcType = 0;
+            d1 = (double)numPeriodWidth.Value;
+            d2 = 0.0;
+            totalHeight = 1.0;
+            if (geom == null || geom.Segments.Count == 0) return;
+
+            geom.RecalcBounds();
+            double spanX = Math.Max(geom.BaseSpanX, 1e-6);
+            double scale = (double)numPeriodWidth.Value / spanX;
+            totalHeight = Math.Max((geom.MaxY - geom.MinY) * scale, 0.01);
+
+            if (geom.Segments.Count == 2)
+            {
+                StrokeSegment s0 = geom.Segments[0];
+                StrokeSegment s1 = geom.Segments[1];
+                double tol = Math.Max(0.01 * spanX, 1e-3);
+                if (Math.Abs(s0.Bulge) > 0.01 && Math.Abs(s1.Bulge) > 0.01 &&
+                    Math.Abs(s0.Y0) <= tol && Math.Abs(s0.Y1) <= tol &&
+                    Math.Abs(s1.Y0) <= tol && Math.Abs(s1.Y1) <= tol)
+                {
+                    // 按从左到右顺序读取两段圆弧直径
+                    StrokeSegment leftSeg = (Math.Min(s0.X0, s0.X1) <= Math.Min(s1.X0, s1.X1)) ? s0 : s1;
+                    StrokeSegment rightSeg = (leftSeg == s0) ? s1 : s0;
+                    d1 = Math.Max(Math.Abs(leftSeg.X1 - leftSeg.X0) * scale, 0.01);
+                    d2 = Math.Max(Math.Abs(rightSeg.X1 - rightSeg.X0) * scale, 0.0);
+                    arcType = 2;
+                    return;
+                }
+            }
+            else if (geom.Segments.Count == 1)
+            {
+                StrokeSegment s0 = geom.Segments[0];
+                double tol = Math.Max(0.01 * spanX, 1e-3);
+                if (Math.Abs(s0.Bulge) > 0.01 && Math.Abs(s0.Y0) <= tol && Math.Abs(s0.Y1) <= tol)
+                {
+                    d1 = Math.Max(Math.Abs(s0.X1 - s0.X0) * scale, 0.01);
+                    d2 = 0.0;
+                    arcType = 1;
+                }
+            }
+        }
+
+        private void SyncDimControlsFromGeom()
+        {
+            if (numArc1Dia == null || numArc2Dia == null || numWaveHeight == null) return;
+            _updatingDims = true;
+            try
+            {
+                int arcType;
+                double d1, d2, h;
+                InspectPatternArcs(_currentGeom, out arcType, out d1, out d2, out h);
+                numArc1Dia.Enabled = (arcType == 1 || arcType == 2);
+                numArc2Dia.Enabled = (arcType == 2);
+                numArc1Dia.Value = ClampNumeric(numArc1Dia, (decimal)Math.Round(d1, 2));
+                numArc2Dia.Value = ClampNumeric(numArc2Dia, (decimal)Math.Round(d2, 2));
+                numWaveHeight.Value = ClampNumeric(numWaveHeight, (decimal)Math.Round(h, 2));
+                if (lblDimHint != null)
+                {
+                    lblDimHint.Text = arcType == 2 ? "周期=主+副弧" : (arcType == 1 ? "单弧弦径=周期" : "整体比例缩放");
+                }
+            }
+            finally
+            {
+                _updatingDims = false;
+            }
+        }
+
+        private void OnPeriodWidthChanged()
+        {
+            if (_updatingDims) return;
+            SyncDimControlsFromGeom();
+            SyncPreviewAndFormula();
+        }
+
+        private void OnArcDiametersChanged()
+        {
+            if (_updatingDims || _currentGeom == null) return;
+            _updatingDims = true;
+            try
+            {
+                double d1 = (double)numArc1Dia.Value;
+                double d2 = numArc2Dia.Enabled ? (double)numArc2Dia.Value : 0.0;
+                double totalW = Math.Max(0.1, d1 + d2);
+
+                if (_currentGeom.Segments.Count == 2 && numArc2Dia.Enabled)
+                {
+                    StrokeSegment s0 = _currentGeom.Segments[0];
+                    StrokeSegment s1 = _currentGeom.Segments[1];
+                    bool s0First = Math.Min(s0.X0, s0.X1) <= Math.Min(s1.X0, s1.X1);
+                    StrokeSegment leftSeg = s0First ? s0 : s1;
+                    StrokeSegment rightSeg = s0First ? s1 : s0;
+
+                    double bLeft = (leftSeg.X1 >= leftSeg.X0) ? leftSeg.Bulge : -leftSeg.Bulge;
+                    double bRight = (rightSeg.X1 >= rightSeg.X0) ? rightSeg.Bulge : -rightSeg.Bulge;
+
+                    leftSeg.X0 = 0; leftSeg.Y0 = 0; leftSeg.X1 = d1; leftSeg.Y1 = 0; leftSeg.Bulge = bLeft;
+                    rightSeg.X0 = d1; rightSeg.Y0 = 0; rightSeg.X1 = totalW; rightSeg.Y1 = 0; rightSeg.Bulge = bRight;
+                    _currentGeom.BaseSpanX = totalW;
+                    _currentGeom.RecalcBounds();
+                }
+                else if (_currentGeom.Segments.Count == 1 && numArc1Dia.Enabled)
+                {
+                    StrokeSegment s0 = _currentGeom.Segments[0];
+                    double b0 = (s0.X1 >= s0.X0) ? s0.Bulge : -s0.Bulge;
+                    s0.X0 = 0; s0.Y0 = 0; s0.X1 = d1; s0.Y1 = 0; s0.Bulge = b0;
+                    _currentGeom.BaseSpanX = d1;
+                    _currentGeom.RecalcBounds();
+                }
+
+                numPeriodWidth.Value = ClampNumeric(numPeriodWidth, (decimal)Math.Round(totalW, 2));
+                double newH = Math.Max(_currentGeom.MaxY - _currentGeom.MinY, 0.01);
+                numWaveHeight.Value = ClampNumeric(numWaveHeight, (decimal)Math.Round(newH, 2));
+            }
+            finally
+            {
+                _updatingDims = false;
+            }
+            SyncPreviewAndFormula();
+        }
+
+        private void OnWaveHeightChanged()
+        {
+            if (_updatingDims || _currentGeom == null || _currentGeom.Segments.Count == 0) return;
+            _updatingDims = true;
+            try
+            {
+                double curW = (double)numPeriodWidth.Value;
+                double scaleX = curW / Math.Max(_currentGeom.BaseSpanX, 1e-6);
+                if (Math.Abs(scaleX - 1.0) > 1e-6)
+                {
+                    foreach (StrokeSegment seg in _currentGeom.Segments)
+                    {
+                        seg.X0 *= scaleX; seg.Y0 *= scaleX;
+                        seg.X1 *= scaleX; seg.Y1 *= scaleX;
+                    }
+                    _currentGeom.BaseSpanX = curW;
+                }
+                _currentGeom.RecalcBounds();
+                double curH = _currentGeom.MaxY - _currentGeom.MinY;
+                if (curH > 1e-6)
+                {
+                    double factorY = (double)numWaveHeight.Value / curH;
+                    foreach (StrokeSegment seg in _currentGeom.Segments)
+                    {
+                        if (Math.Abs(seg.Bulge) < 1e-4)
+                        {
+                            seg.Y0 *= factorY;
+                            seg.Y1 *= factorY;
+                        }
+                        else if (Math.Abs(seg.Y0) < 1e-4 && Math.Abs(seg.Y1) < 1e-4)
+                        {
+                            double nb = seg.Bulge * factorY;
+                            if (nb > 1.0) nb = 1.0;
+                            if (nb < -1.0) nb = -1.0;
+                            seg.Bulge = nb;
+                        }
+                        else
+                        {
+                            Point2d pm = LinetypeGeometryHelper.EvaluateBulgePoint(seg.X0, seg.Y0, seg.X1, seg.Y1, seg.Bulge, 0.5);
+                            Point2d a = new Point2d(seg.X0, seg.Y0 * factorY);
+                            Point2d b = new Point2d(seg.X1, seg.Y1 * factorY);
+                            Point2d m = new Point2d(pm.X, pm.Y * factorY);
+                            seg.Y0 = a.Y;
+                            seg.Y1 = b.Y;
+                            double nb = LinetypeGeometryHelper.ComputeBulgeFrom3Points(a, m, b);
+                            if (nb > 1.0) nb = 1.0;
+                            if (nb < -1.0) nb = -1.0;
+                            seg.Bulge = nb;
+                        }
+                    }
+                    _currentGeom.RecalcBounds();
+                    double actualH = Math.Max(_currentGeom.MaxY - _currentGeom.MinY, 0.01);
+                    numWaveHeight.Value = ClampNumeric(numWaveHeight, (decimal)Math.Round(actualH, 2));
+                }
+            }
+            finally
+            {
+                _updatingDims = false;
+            }
+            SyncPreviewAndFormula();
+        }
+
+        private void OnConnectModeChanged()
+        {
+            if (rbConnectHeadToTail == null || numShapeDash == null || numShapeGap == null) return;
+            bool ht = rbConnectHeadToTail.Checked;
+            if (ht)
+            {
+                _savedDash = numShapeDash.Value;
+                _savedGap = numShapeGap.Value;
+                numShapeDash.Value = 0m;
+                numShapeGap.Value = 0m;
+                numShapeDash.Enabled = false;
+                numShapeGap.Enabled = false;
+                if (chkSnapEnds != null) chkSnapEnds.Checked = true;
+            }
+            else
+            {
+                numShapeDash.Enabled = true;
+                numShapeGap.Enabled = true;
+                if (numShapeDash.Value == 0m && _savedDash > 0m) numShapeDash.Value = ClampNumeric(numShapeDash, _savedDash);
+                if (numShapeGap.Value == 0m && _savedGap > 0m) numShapeGap.Value = ClampNumeric(numShapeGap, _savedGap);
+            }
             SyncPreviewAndFormula();
         }
 
@@ -2412,6 +3034,7 @@ namespace XY_LinetypeMaker
                 s.Bulge = -s.Bulge;
             }
             _currentGeom.RecalcBounds();
+            SyncDimControlsFromGeom();
             SyncPreviewAndFormula();
         }
 
@@ -2429,8 +3052,11 @@ namespace XY_LinetypeMaker
             }
             _currentGeom = picked;
             lblPickedInfo.Text = "当前源: " + _currentGeom.SourceLabel;
-            decimal suggestedW = (decimal)Math.Round(Math.Max(1.0, Math.Min(500.0, picked.BaseSpanX)), 2);
+            decimal suggestedW = (decimal)Math.Round(Math.Max(0.1, Math.Min(100000.0, picked.BaseSpanX)), 2);
+            _updatingDims = true;
             numPeriodWidth.Value = ClampNumeric(numPeriodWidth, suggestedW);
+            _updatingDims = false;
+            SyncDimControlsFromGeom();
             SyncPreviewAndFormula();
         }
 
@@ -2472,7 +3098,9 @@ namespace XY_LinetypeMaker
         {
             if (pnlPreview == null) return;
             bool textMode = rbModeText.Checked;
+            bool headToTail = !textMode && rbConnectHeadToTail != null && rbConnectHeadToTail.Checked;
             pnlPreview.IsTextMode = textMode;
+            pnlPreview.IsHeadToTailMode = headToTail;
             pnlPreview.Pattern = _currentGeom;
 
             if (textMode)
@@ -2492,8 +3120,8 @@ namespace XY_LinetypeMaker
             else
             {
                 double periodW = (double)numPeriodWidth.Value;
-                double dashL = (double)numShapeDash.Value;
-                double gapP = (double)numShapeGap.Value;
+                double dashL = headToTail ? 0.0 : (double)numShapeDash.Value;
+                double gapP = headToTail ? 0.0 : (double)numShapeGap.Value;
                 pnlPreview.TargetWidth = periodW;
                 pnlPreview.DashLength = dashL;
                 pnlPreview.GapPad = gapP;
@@ -2508,7 +3136,7 @@ namespace XY_LinetypeMaker
             pnlPreview.Invalidate();
         }
 
-        private void ExecuteBuildAndLoad(bool drawTestLineAfter)
+        private void ExecuteBuildAndLoad(PostBuildAction postAction)
         {
             string ltName = ShxBinaryCompiler.SanitizeAsciiName(txtLtName.Text, "XY_CUSTOM_LINE");
             if (ltName.Length > 31) ltName = ltName.Substring(0, 31);
@@ -2520,6 +3148,7 @@ namespace XY_LinetypeMaker
             string shapeName = "";
             string shpText = "";
             int shapeNum = 201;
+            bool headToTail = !rbModeText.Checked && rbConnectHeadToTail != null && rbConnectHeadToTail.Checked;
 
             try
             {
@@ -2549,13 +3178,15 @@ namespace XY_LinetypeMaker
                     shxFile = LinetypeDeploymentService.WriteShxWithUnlockedName(baseShxNoExt, compiled.ShxBytes, compiled.ShpText);
                     shpText = compiled.ShpText;
 
+                    double dashL = headToTail ? 0.0 : (double)numShapeDash.Value;
+                    double gapP = headToTail ? 0.0 : (double)numShapeGap.Value;
                     formula = ShxBinaryCompiler.BuildShapeLinFormula(
                         compiled.ShapeName,
                         shxFile,
                         compiled.ShapeUnitSpanX,
                         (double)numPeriodWidth.Value,
-                        (double)numShapeDash.Value,
-                        (double)numShapeGap.Value
+                        dashL,
+                        gapP
                     );
                 }
 
@@ -2576,6 +3207,7 @@ namespace XY_LinetypeMaker
                 preset.ShapeNumber = shapeNum;
                 preset.ShpSource = shpText;
                 preset.AutoLoadOnOpen = chkAutoPreset.Checked;
+                preset.HeadToTailMode = headToTail;
                 preset.CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
                 LinetypeDeploymentService.UpsertPreset(preset);
 
@@ -2593,16 +3225,21 @@ namespace XY_LinetypeMaker
                     }
                 }
 
-                if (drawTestLineAfter && ok)
+                if (postAction == PostBuildAction.DrawTest && ok)
                 {
-                    DrawTestPolylineInCad(ltName);
+                    DrawTestInCad(ltName, headToTail);
+                }
+                else if (postAction == PostBuildAction.ApplyToEntities && ok)
+                {
+                    ApplyToExistingCurvesInCad(ltName, headToTail);
                 }
                 else
                 {
                     string extra = string.IsNullOrEmpty(loadMsg) ? "" : ("\n提示: " + loadMsg);
                     string presetNote = chkAutoPreset.Checked ? "\n已加入 XY 永久预设：以后新建图纸或打开任意旧图会自动出现在线型下拉框中！" : "";
+                    string htNote = headToTail ? "\n提示：已开启「首尾相连模式」，可使用「画测试线/圆」或「应用到圆/弧/线」在图纸中生成类似图二的闭环效果。" : "";
                     MessageBox.Show(
-                        string.Format("线型 [{0}] 生成并加载成功！{1}{2}", ltName, presetNote, extra),
+                        string.Format("线型 [{0}] 生成并加载成功！{1}{2}{3}", ltName, presetNote, htNote, extra),
                         "成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
@@ -2612,33 +3249,242 @@ namespace XY_LinetypeMaker
             }
         }
 
-        private void DrawTestPolylineInCad(string ltName)
+        private double GetCurrentLinearPeriodUnits()
+        {
+            if (rbModeText.Checked)
+            {
+                double estW = ShxBinaryCompiler.EstimateTextWidthUnits(txtTextLabel.Text, (double)numTextHeight.Value);
+                double dash = (double)numTextDash.Value > 0.01 ? (double)numTextDash.Value : 12.0;
+                return dash + estW + (double)numTextGap.Value * 2.0;
+            }
+            bool headToTail = rbConnectHeadToTail != null && rbConnectHeadToTail.Checked;
+            double d = (!headToTail && (double)numShapeDash.Value > 0.005) ? (double)numShapeDash.Value : 0.0;
+            double g = headToTail ? 0.0 : (double)numShapeGap.Value;
+            return d + (double)numPeriodWidth.Value + g * 2.0;
+        }
+
+        private void DrawTestInCad(string ltName, bool headToTail)
         {
             using (_doc.Editor.StartUserInteraction(this))
             {
-                PromptPointResult p1 = _doc.Editor.GetPoint("\n点击测试线起点: ");
+                Editor ed = _doc.Editor;
+                PromptPointOptions ppo1 = new PromptPointOptions("\n点击测试直线起点 [画测试圆环(C)]: ");
+                ppo1.Keywords.Add("C", "C", "画测试圆环(C)");
+                PromptPointResult p1 = ed.GetPoint(ppo1);
+
+                if (p1.Status == PromptStatus.Keyword && p1.StringResult == "C")
+                {
+                    PromptPointResult pc = ed.GetPoint("\n指定测试圆圆心: ");
+                    if (pc.Status != PromptStatus.OK) return;
+
+                    PromptDistanceOptions pdo = new PromptDistanceOptions("\n指定测试圆半径 [按直径输入(D)]: ");
+                    pdo.BasePoint = pc.Value;
+                    pdo.UseBasePoint = true;
+                    pdo.UseDashedLine = true;
+                    pdo.AllowZero = false;
+                    pdo.AllowNegative = false;
+                    pdo.Keywords.Add("D", "D", "按直径输入(D)");
+                    PromptDoubleResult pr = ed.GetDistance(pdo);
+                    double radius = 0;
+                    if (pr.Status == PromptStatus.Keyword && pr.StringResult == "D")
+                    {
+                        PromptDoubleOptions pdia = new PromptDoubleOptions("\n请输入圆的精确直径: ");
+                        pdia.AllowZero = false;
+                        pdia.AllowNegative = false;
+                        PromptDoubleResult pdRes = ed.GetDouble(pdia);
+                        if (pdRes.Status != PromptStatus.OK || pdRes.Value <= 1e-4) return;
+                        radius = pdRes.Value * 0.5;
+                    }
+                    else if (pr.Status == PromptStatus.OK && pr.Value > 1e-4)
+                    {
+                        radius = pr.Value;
+                    }
+                    else
+                    {
+                        return;
+                    }
+
+                    bool useEntityWave = headToTail && !rbModeText.Checked && _currentGeom != null && _currentGeom.Segments.Count > 0;
+                    using (_doc.LockDocument())
+                    using (Transaction tr = _doc.Database.TransactionManager.StartTransaction())
+                    {
+                        BlockTableRecord btr = (BlockTableRecord)tr.GetObject(_doc.Database.CurrentSpaceId, OpenMode.ForWrite);
+                        if (useEntityWave)
+                        {
+                            using (Circle tmpCircle = new Circle(pc.Value, Vector3d.ZAxis, radius))
+                            {
+                                bool isClosed;
+                                double totalLen;
+                                double targetW = (double)numPeriodWidth.Value;
+                                List<Point3d> pts = LinetypeGeometryHelper.SampleCurveChordPoints(tmpCircle, targetW, out isClosed, out totalLen);
+                                List<Polyline> pls = LinetypeGeometryHelper.BuildMappedWavePolylines(pts, isClosed, _currentGeom, null);
+                                foreach (Polyline pl in pls)
+                                {
+                                    btr.AppendEntity(pl);
+                                    tr.AddNewlyCreatedDBObject(pl, true);
+                                }
+                                double actualChord = pts.Count > 1 ? pts[0].DistanceTo(pts[1]) : targetW;
+                                ed.WriteMessage("\n[XY线型工坊] 已生成零间隙「首尾相连」波浪圆环：圆直径={0:F2}，共 {1} 个周期，单周期弦长={2:F2}。\n",
+                                    radius * 2.0, pts.Count, actualChord);
+                            }
+                        }
+                        else
+                        {
+                            Circle c = new Circle(pc.Value, Vector3d.ZAxis, radius);
+                            c.Linetype = ltName;
+                            btr.AppendEntity(c);
+                            tr.AddNewlyCreatedDBObject(c, true);
+                            ed.WriteMessage("\n[XY线型工坊] 已绘制测试圆（直径={0:F2}，线型 \"{1}\"）。提示：如需圆弧零间隙闭环，请切换「首尾相连实体模式」。\n",
+                                radius * 2.0, ltName);
+                        }
+                        tr.Commit();
+                    }
+                    return;
+                }
+
                 if (p1.Status != PromptStatus.OK) return;
-                PromptPointOptions ppo2 = new PromptPointOptions("\n点击测试线终点: ");
+                PromptPointOptions ppo2 = new PromptPointOptions("\n点击测试直线终点（可直接输入精确线段长度）: ");
                 ppo2.UseBasePoint = true;
                 ppo2.BasePoint = p1.Value;
                 ppo2.UseDashedLine = true;
-                PromptPointResult p2 = _doc.Editor.GetPoint(ppo2);
+                PromptPointResult p2 = ed.GetPoint(ppo2);
                 if (p2.Status != PromptStatus.OK) return;
+
+                double lineLen = p1.Value.DistanceTo(p2.Value);
+                using (_doc.LockDocument())
+                using (Transaction tr = _doc.Database.TransactionManager.StartTransaction())
+                {
+                    BlockTableRecord btr = (BlockTableRecord)tr.GetObject(_doc.Database.CurrentSpaceId, OpenMode.ForWrite);
+                    if (headToTail && !rbModeText.Checked && _currentGeom != null && _currentGeom.Segments.Count > 0)
+                    {
+                        using (Line tmpLine = new Line(p1.Value, p2.Value))
+                        {
+                            bool isClosed;
+                            double totalLen;
+                            double targetW = (double)numPeriodWidth.Value;
+                            List<Point3d> pts = LinetypeGeometryHelper.SampleCurveChordPoints(tmpLine, targetW, out isClosed, out totalLen);
+                            List<Polyline> pls = LinetypeGeometryHelper.BuildMappedWavePolylines(pts, isClosed, _currentGeom, null);
+                            foreach (Polyline pl in pls)
+                            {
+                                btr.AppendEntity(pl);
+                                tr.AddNewlyCreatedDBObject(pl, true);
+                            }
+                            int segN = Math.Max(1, pts.Count - 1);
+                            ed.WriteMessage("\n[XY线型工坊] 已生成零间隙「首尾相连」波浪线段：总长={0:F2}，共 {1} 个周期，单周期长={2:F2}。\n",
+                                lineLen, segN, lineLen / segN);
+                        }
+                    }
+                    else
+                    {
+                        Polyline pl = new Polyline(2);
+                        pl.AddVertexAt(0, new Point2d(p1.Value.X, p1.Value.Y), 0, 0, 0);
+                        pl.AddVertexAt(1, new Point2d(p2.Value.X, p2.Value.Y), 0, 0, 0);
+                        pl.Linetype = ltName;
+                        pl.Plinegen = true;
+                        btr.AppendEntity(pl);
+                        tr.AddNewlyCreatedDBObject(pl, true);
+                        ed.WriteMessage("\n[XY线型工坊] 已绘制测试直线（总长={0:F2}，线型 \"{1}\"）。\n", lineLen, ltName);
+                    }
+                    tr.Commit();
+                }
+            }
+        }
+
+        private void ApplyToExistingCurvesInCad(string ltName, bool headToTail)
+        {
+            using (_doc.Editor.StartUserInteraction(this))
+            {
+                Editor ed = _doc.Editor;
+                bool useEntityWave = headToTail && !rbModeText.Checked && _currentGeom != null && _currentGeom.Segments.Count > 0;
+
+                PromptSelectionOptions pso = new PromptSelectionOptions();
+                pso.MessageForAdding = useEntityWave
+                    ? "\n选择要生成「零间隙首尾相连」波浪的图元 (圆/圆弧/直线/多段线): "
+                    : "\n选择要应用当前线型的图元 (支持 圆 / 圆弧 / 直线 / 多段线): ";
+                PromptSelectionResult psr = ed.GetSelection(pso);
+                if (psr.Status != PromptStatus.OK || psr.Value == null || psr.Value.Count == 0) return;
+
+                string applyMode = useEntityWave ? "E" : "L";
+                bool eraseSource = false;
+                if (useEntityWave)
+                {
+                    PromptKeywordOptions pko = new PromptKeywordOptions("\n选择处理方式 [保留原线生成波浪(K)/删除原线生成波浪(D)/仅赋予自适应LIN线型(L)] <K>: ");
+                    pko.Keywords.Add("K", "K", "保留原线(K)");
+                    pko.Keywords.Add("D", "D", "删除原线(D)");
+                    pko.Keywords.Add("L", "L", "自适应LIN线型(L)");
+                    pko.Keywords.Default = "K";
+                    PromptResult pkr = ed.GetKeywords(pko);
+                    if (pkr.Status == PromptStatus.Cancel) return;
+                    string choice = string.IsNullOrEmpty(pkr.StringResult) ? "K" : pkr.StringResult;
+                    if (choice == "L")
+                    {
+                        applyMode = "L";
+                    }
+                    else
+                    {
+                        applyMode = "E";
+                        eraseSource = (choice == "D");
+                    }
+                }
+
+                int count = 0;
+                double period = GetCurrentLinearPeriodUnits();
+                double targetW = (double)numPeriodWidth.Value;
 
                 using (_doc.LockDocument())
                 using (Transaction tr = _doc.Database.TransactionManager.StartTransaction())
                 {
                     BlockTableRecord btr = (BlockTableRecord)tr.GetObject(_doc.Database.CurrentSpaceId, OpenMode.ForWrite);
-                    Polyline pl = new Polyline(2);
-                    pl.AddVertexAt(0, new Point2d(p1.Value.X, p1.Value.Y), 0, 0, 0);
-                    pl.AddVertexAt(1, new Point2d(p2.Value.X, p2.Value.Y), 0, 0, 0);
-                    pl.Linetype = ltName;
-                    pl.Plinegen = true; // 启用线型生成确保连续流畅
-                    btr.AppendEntity(pl);
-                    tr.AddNewlyCreatedDBObject(pl, true);
+                    foreach (SelectedObject so in psr.Value)
+                    {
+                        if (so == null || so.ObjectId.IsNull) continue;
+                        Entity ent = tr.GetObject(so.ObjectId, OpenMode.ForWrite) as Entity;
+                        if (ent == null) continue;
+
+                        if (applyMode == "E")
+                        {
+                            bool isClosed;
+                            double totalLen;
+                            List<Point3d> pts = LinetypeGeometryHelper.SampleCurveChordPoints(ent, targetW, out isClosed, out totalLen);
+                            List<Polyline> pls = LinetypeGeometryHelper.BuildMappedWavePolylines(pts, isClosed, _currentGeom, ent);
+                            if (pls.Count > 0)
+                            {
+                                foreach (Polyline pl in pls)
+                                {
+                                    btr.AppendEntity(pl);
+                                    tr.AddNewlyCreatedDBObject(pl, true);
+                                }
+                                if (eraseSource)
+                                {
+                                    ent.Erase();
+                                }
+                                count++;
+                            }
+                        }
+                        else
+                        {
+                            ent.Linetype = ltName;
+                            Polyline pl = ent as Polyline;
+                            if (pl != null) pl.Plinegen = true;
+
+                            if (headToTail)
+                            {
+                                double len = LinetypeGeometryHelper.GetEntityCurveLength(ent);
+                                if (len > 1e-4)
+                                {
+                                    int minCycles = (ent is Circle || (pl != null && pl.Closed)) ? 6 : 1;
+                                    int n = Math.Max(minCycles, (int)Math.Round(len / Math.Max(period, 0.1)));
+                                    ent.LinetypeScale = len / (n * Math.Max(period, 0.1));
+                                }
+                            }
+                            count++;
+                        }
+                    }
                     tr.Commit();
                 }
-                _doc.Editor.WriteMessage("\n[XY线型工坊] 已绘制线型 \"{0}\" 测试线（可选中按 Ctrl+1 调节线型比例）。\n", ltName);
+
+                ed.WriteMessage("\n[XY线型工坊] 已处理 {0} 个图元（模式: {1}）。\n",
+                    count, applyMode == "E" ? "零间隙首尾相连实体波浪" : (headToTail ? "自适应整周期线型" : "常规线型"));
             }
         }
 

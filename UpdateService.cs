@@ -42,8 +42,8 @@ namespace XY_Toolbox
     public static class UpdateService
     {
         // 本地当前版本常量
-        public const string CURRENT_VERSION = "1.3.0";
-        public const int CURRENT_VERSION_CODE = 201;
+        public const string CURRENT_VERSION = "1.3.1";
+        public const int CURRENT_VERSION_CODE = 202;
         public const string GITHUB_REPO_URL = "https://github.com/xiongyi182598/XY-Toolbox";
 
         // 多镜像版本信息地址源（优先国内加速通道）
@@ -706,23 +706,42 @@ namespace XY_Toolbox
                         string ext = Path.GetExtension(destFile).ToLower();
                         if (ext == ".dll")
                         {
-                            // 1. 无锁最新版本代号 DLL (例如 XY_Toolbox_105.dll) 直接物理落盘
-                            try { File.Copy(srcFile, verDllPath, true); } catch { }
+                            string fName = Path.GetFileName(destFile);
+                            bool isCoreToolboxDll = !relative.Contains("\\") && !relative.Contains("/")
+                                && fName.StartsWith("XY_Toolbox", StringComparison.OrdinalIgnoreCase);
 
-                            // 2. 写入 pending_update 备用
-                            try
+                            if (isCoreToolboxDll)
                             {
-                                string pFile = Path.Combine(pendingDir, Path.GetFileName(destFile));
-                                File.Copy(srcFile, pFile, true);
-                            }
-                            catch { }
+                                // 1. 无锁最新版本代号 DLL (例如 XY_Toolbox_202.dll) 直接物理落盘
+                                try { File.Copy(srcFile, verDllPath, true); } catch { }
 
-                            // 3. 同时尝试直接覆盖主 DLL (若当前 CAD 锁住则在重启批处理中强制覆盖)
-                            try { File.Copy(srcFile, destFile, true); } catch { }
+                                // 2. 写入 pending_update 备用
+                                try
+                                {
+                                    string pFile = Path.Combine(pendingDir, fName);
+                                    File.Copy(srcFile, pFile, true);
+                                }
+                                catch { }
+
+                                // 3. 同时尝试直接覆盖主 DLL
+                                try { File.Copy(srcFile, destFile, true); } catch { }
+                            }
+                            else
+                            {
+                                // 子模块插件 DLL：若被当前 CAD 锁定则写为 .upd 由 autoload.lsp 下次启动自动替换
+                                try
+                                {
+                                    File.Copy(srcFile, destFile, true);
+                                }
+                                catch
+                                {
+                                    try { File.Copy(srcFile, destFile + ".upd", true); } catch { }
+                                }
+                            }
                         }
                         else
                         {
-                            // 脚本、图标、配置无进程独占锁，直接热覆盖
+                            // 脚本、图标、配置及 .upd 文件无进程独占锁，直接热覆盖
                             try { File.Copy(srcFile, destFile, true); } catch { }
                         }
                     }

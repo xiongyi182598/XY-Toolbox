@@ -1,8 +1,11 @@
-﻿$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $acadDir = 'C:\Program Files\Autodesk\AutoCAD 2024'
 $outDll = Join-Path $PSScriptRoot 'XY_LinetypeMaker.dll'
 $nextDll = Join-Path $PSScriptRoot 'XY_LinetypeMaker_next.dll'
-$srcFile = Join-Path $PSScriptRoot 'LinetypeMakerService.cs'
+$srcFiles = @(
+    (Join-Path $PSScriptRoot 'LinetypeMakerService.cs'),
+    (Join-Path $PSScriptRoot 'CloudWaveService.cs')
+)
 
 $refs = @(
     "/reference:$acadDir\accoremgd.dll",
@@ -19,7 +22,7 @@ $refs = @(
     "/reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll"
 )
 
-$argsList = @("/nologo", "/codepage:65001", "/target:library", "/platform:x64", "/out:$nextDll") + $refs + @($srcFile)
+$argsList = @("/nologo", "/codepage:65001", "/target:library", "/platform:x64", "/out:$nextDll") + $refs + $srcFiles
 & $csc $argsList
 if ($LASTEXITCODE -ne 0) {
     Write-Error "编译失败，退出码: $LASTEXITCODE"
