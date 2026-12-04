@@ -1687,9 +1687,7 @@
 (princ)
 
 
-;; ========================================================
-;; 自动加载自定义快捷键映射表 (shortcuts.lsp) —— 修复原版误用 (let ...) 导致失效的 BUG
-;; ========================================================
+;; 定义快捷键表加载函数 (将在文件末尾所有默认别名定义完成后再统一调用，防止被默认值覆盖)
 (defun xy:load-shortcuts-lsp ( / dir sc )
   (setq dir (xy:get-toolbox-dir))
   (if (and dir (/= dir ""))
@@ -1700,13 +1698,12 @@
   )
   (if (and sc (findfile sc))
     (progn
-      (load sc)
+      (load sc nil)
       T
     )
     nil
   )
 )
-(xy:load-shortcuts-lsp)
 (princ)
 
 ;; ========================================================
@@ -1808,18 +1805,16 @@
       (defun c:KSC () (if c:XY_BLOCK_ERASE (c:XY_BLOCK_ERASE) (princ "\n[???] ????????????????...")))
       (defun c:XSC () (c:KSC))
       (defun c:BDE () (c:KSC))
-      (if apply_all_toolbox_shortcuts
-        (apply_all_toolbox_shortcuts)
-      )
-      (if xy:load-shortcuts-lsp
-        (xy:load-shortcuts-lsp)
-      )
       ;; 重置版本号，强制触发 netload 加载最新 DLL
       (setq *CURRENT-LOADED-VER* 0)
       (setq *XY-TOOLBOX-LOADED* nil)
       (vl-catch-all-apply 'xy:load-latest-dll)
       (vl-catch-all-apply 'xy:load-projectsync-dll)
       (vl-catch-all-apply 'xy:load-linetypemaker-dll)
+      (if xy:load-shortcuts-lsp
+        (xy:load-shortcuts-lsp)
+      )
+      (vl-catch-all-apply 'vl-cmdf (list "_.XY_SYNC_SHORTCUTS"))
       (vl-catch-all-apply 'vl-cmdf (list "XY_UPDATE_PANEL"))
       (princ "\n========================================================\n")
       (princ "?? [XY??????] ???????????????????????? (XCZ)??\n")
@@ -1997,4 +1992,9 @@
 (defun c:hzt () (c:XGZ))
 (defun c:XY_CHANGEFONT () (vl-cmdf "_.XGZ") (princ))
 (defun c:xy_changefont () (c:XGZ))
+
+;; ========================================================
+;; 最终覆盖加载用户自定义快捷键映射表 (shortcuts.lsp)，确保绝对不被上述默认别名覆写！
+;; ========================================================
+(vl-catch-all-apply 'xy:load-shortcuts-lsp)
 (princ)

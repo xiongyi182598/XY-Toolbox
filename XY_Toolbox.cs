@@ -113,6 +113,8 @@ namespace XY_Deepening_Toolbox
                 {
                     Commands.ShowToolboxPalette();
                 }
+                // 启动空闲后强制确保自定义快捷键已从 shortcuts.ini/shortcuts.lsp 广播至所有已打开及后续新建图纸，并刷新面板热键显示
+                Commands.EnsureShortcutsSyncedFromIni(false, true);
             }
             catch { }
         }
@@ -345,7 +347,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 225;
+        public static readonly int CurrentBuildVersion = 228;
 
         public static string GetApplicationDirectory()
         {
@@ -515,17 +517,30 @@ namespace XY_Deepening_Toolbox
 
                 string autoloadFile = System.IO.Path.Combine(appDir, "autoload.lsp").Replace("\\", "/");
                 string eraseFile = System.IO.Path.Combine(appDir, "xy_block_erase.lsp").Replace("\\", "/");
-                string shortcutsFile = System.IO.Path.Combine(appDir, "shortcuts.lsp").Replace("\\", "/");
+                string shortcutsFile = EnsureShortcutsSyncedFromIni(false, false);
+                if (string.IsNullOrEmpty(shortcutsFile) || !System.IO.File.Exists(shortcutsFile))
+                {
+                    shortcutsFile = System.IO.Path.Combine(appDir, "shortcuts.lsp").Replace("\\", "/");
+                }
+                else
+                {
+                    shortcutsFile = shortcutsFile.Replace("\\", "/");
+                }
 
-                string cmdStr = string.Format("(progn (if (findfile \"{0}\") (load \"{0}\")) (if (findfile \"{1}\") (load \"{1}\")) (if (findfile \"{2}\") (load \"{2}\")) (princ))\n",
+                string cmdStr = string.Format("(progn (if (findfile \"{0}\") (load \"{0}\" nil)) (if (findfile \"{1}\") (load \"{1}\" nil)) (if (findfile \"{2}\") (load \"{2}\" nil)) (princ))\n",
                     autoloadFile, eraseFile, shortcutsFile);
 
                 doc.SendStringToExecute(cmdStr, false, false, false);
 
+                // 确保当前及刚注入的新版程序集都同步更新 _shortcutsGeneration 并广播至其余标签页与侧边栏面板
+                BroadcastLoadShortcutsLsp(shortcutsFile);
+                RefreshPaletteShortcuts();
+                TryForwardToLatest("SyncShortcutsCommand");
+
                 ed.WriteMessage("\n========================================================");
                 ed.WriteMessage(string.Format("\n★ [XY工具箱] 程序热重载成功 (XCZ)！当前运行核心: v{0}", Math.Max(CurrentBuildVersion, bestVer)));
                 ed.WriteMessage("\n★ 核心 .NET 内核与 LISP 快捷键已全部刷新为最新版本 (无需重启 AutoCAD)");
-                ed.WriteMessage("\n★ 字体修复工作台 (XZT)、属性修改面板 (XSY/MW)、穿透删除 (KSC) 与图层合并器已全部就绪");
+                ed.WriteMessage("\n★ 字体修复工作台 (XZT)、门窗编号精修面板 (XSY/MW)、穿透删除 (KSC) 与图层合并器已全部就绪");
                 ed.WriteMessage("\n========================================================\n");
             }
             catch (System.Exception ex)
@@ -581,6 +596,27 @@ namespace XY_Deepening_Toolbox
                             if (System.IO.File.Exists(p)) return p;
                         }
                     }
+                }
+            }
+            catch { }
+            try
+            {
+                foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(asm.Location) && asm.FullName != null &&
+                            asm.FullName.StartsWith("XY_Toolbox", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string asmDir = System.IO.Path.GetDirectoryName(asm.Location);
+                            if (!string.IsNullOrEmpty(asmDir))
+                            {
+                                string p = System.IO.Path.Combine(asmDir, fileName);
+                                if (System.IO.File.Exists(p)) return p;
+                            }
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }
@@ -906,7 +942,155 @@ namespace XY_Deepening_Toolbox
             return firsts;
         }
 
-        public static void RefreshPaletteShortcuts()
+        private static readonly Dictionary<string, string> _shortcutCommandTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "CMD_MERGE_QUICK", "_.XJH" },
+            { "CMD_MERGE", "_.XHB" },
+            { "CMD_VP_OVERRIDE", "_.SK" },
+            { "CMD_FREEZE_DEEP", "_.XDJ" },
+            { "CMD_FREEZE_THAW", "_.XJD" },
+            { "CMD_LAYER_PURGE", "_.XQTC" },
+            { "CMD_DETECT", "_.XTC" },
+            { "CMD_LAYER_COMPARE", "_.LYCOMPARE" },
+            { "CMD_LAYER_WORKBENCH", "_.XDB" },
+            { "CMD_VP_CLONE", "_.XSK" },
+            { "CMD_BLOCK_ERASE", "c:XY_BLOCK_ERASE" },
+            { "CMD_BLOCK_COPY", "_.KFZ" },
+            { "CMD_BLOCK_STYLE", "_.KYS" },
+            { "CMD_FIX_TEXT", "_.FZW" },
+            { "CMD_BLOCK_STRETCH", "_.XSTRETCH" },
+            { "CMD_MOVE_TEXT", "_.XSY" },
+            { "CMD_BLOCK_ZERO", "c:BLOCK_LAYER_ZERO" },
+            { "CMD_PANEL", "_.XYSZ" },
+            { "CMD_IME", "_.XSR" },
+            { "CMD_UPDATE", "_.XGX" },
+            { "CMD_RELOAD", "c:RELOAD" }
+        };
+
+        /// <summary>
+        /// 根据键值映射生成统一的 shortcuts.lsp（被配置面板保存与启动/重载同步共同复用）
+        /// </summary>
+        public static string GenerateShortcutsLspFromMap(string iniPath, Dictionary<string, string> keyAliasMap)
+        {
+            string lspPath = "";
+            try
+            {
+                string dir = !string.IsNullOrEmpty(iniPath) ? Path.GetDirectoryName(iniPath) : GetApplicationDirectory();
+                if (string.IsNullOrEmpty(dir)) dir = GetApplicationDirectory();
+                lspPath = Path.Combine(dir, "shortcuts.lsp");
+                string forwardLspPath = lspPath.Replace("\\", "/");
+
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                sb.AppendLine(";; ========================================================");
+                sb.AppendLine(";; XY工具箱 - 快捷键直通映射 (shortcuts.lsp 由配置面板自动生成)");
+                sb.AppendLine(";; 编码: ANSI / GBK (兼容全版本 AutoCAD)");
+                sb.AppendLine(";; ========================================================");
+                sb.AppendLine("(vl-load-com)");
+                // 清理上一次动态绑定的自定义 LISP 别名，避免删改后的旧别名残留生效
+                sb.AppendLine("(if (boundp '*XY-CUSTOM-ALIASES*) (foreach sym *XY-CUSTOM-ALIASES* (if (boundp sym) (set sym nil))))");
+                sb.AppendLine("(setq *XY-CUSTOM-ALIASES* nil)");
+
+                if (keyAliasMap != null)
+                {
+                    foreach (KeyValuePair<string, string> kv in _shortcutCommandTargets)
+                    {
+                        string aliasText;
+                        if (!keyAliasMap.TryGetValue(kv.Key, out aliasText) || string.IsNullOrEmpty(aliasText)) continue;
+
+                        string target = kv.Value;
+                        string[] aliases = aliasText.Split(new char[] { ',', '，', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                        foreach (string a in aliases)
+                        {
+                            string alias = a.Trim().ToUpperInvariant();
+                            if (string.IsNullOrEmpty(alias)) continue;
+                            if (target.StartsWith("c:"))
+                            {
+                                sb.AppendLine(string.Format("(defun c:{0} () ({1}) (princ))", alias, target));
+                            }
+                            else
+                            {
+                                sb.AppendLine(string.Format("(defun c:{0} () (vl-cmdf \"{1}\") (princ))", alias, target));
+                            }
+                            sb.AppendLine(string.Format("(setq *XY-CUSTOM-ALIASES* (cons 'c:{0} *XY-CUSTOM-ALIASES*))", alias));
+                        }
+                    }
+                }
+
+                sb.AppendLine("(defun c:REKEY () (c:rekey))");
+                sb.AppendLine("(defun c:rekey ( / sc )");
+                sb.AppendLine(string.Format("  (setq sc (findfile \"{0}\"))", forwardLspPath));
+                sb.AppendLine("  (if (null sc) (setq sc (findfile \"shortcuts.lsp\")))");
+                sb.AppendLine("  (if (and sc (findfile sc)) (load sc nil))");
+                sb.AppendLine("  (princ \"\\n[XY工具箱] 快捷键全套已刷新生效！\\n\")");
+                sb.AppendLine("  (princ)");
+                sb.AppendLine(")");
+                sb.AppendLine("(princ)");
+
+                File.WriteAllText(lspPath, sb.ToString(), System.Text.Encoding.GetEncoding("gb18030"));
+            }
+            catch { }
+            return lspPath;
+        }
+
+        /// <summary>
+        /// 在启动空闲与热重载时自动同步 shortcuts.ini -> shortcuts.lsp，并广播到全图与侧边栏面板
+        /// </summary>
+        public static string EnsureShortcutsSyncedFromIni(bool forceRegenerate, bool refreshPalette)
+        {
+            string lspPath = "";
+            try
+            {
+                string iniPath = FindToolboxFile("shortcuts.ini");
+                if (!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath))
+                {
+                    string dir = Path.GetDirectoryName(iniPath);
+                    lspPath = Path.Combine(dir, "shortcuts.lsp");
+                    bool needRegen = forceRegenerate || !File.Exists(lspPath);
+                    if (!needRegen)
+                    {
+                        try
+                        {
+                            if (File.GetLastWriteTimeUtc(iniPath) > File.GetLastWriteTimeUtc(lspPath).AddSeconds(1))
+                            {
+                                needRegen = true;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (needRegen)
+                    {
+                        Dictionary<string, string> rawMap = LoadShortcutIniRawMap();
+                        if (rawMap.Count > 0)
+                        {
+                            lspPath = GenerateShortcutsLspFromMap(iniPath, rawMap);
+                        }
+                    }
+                }
+                else
+                {
+                    lspPath = FindToolboxFile("shortcuts.lsp");
+                }
+
+                if (!string.IsNullOrEmpty(lspPath) && File.Exists(lspPath))
+                {
+                    BroadcastLoadShortcutsLsp(lspPath);
+                }
+                if (refreshPalette)
+                {
+                    RefreshPaletteShortcuts();
+                }
+            }
+            catch { }
+            return lspPath;
+        }
+
+        [CommandMethod("XY_SYNC_SHORTCUTS")]
+        public static void SyncShortcutsCommand()
+        {
+            EnsureShortcutsSyncedFromIni(false, true);
+        }
+
+        public static void RefreshLocalPaletteOnly()
         {
             try
             {
@@ -918,6 +1102,31 @@ namespace XY_Deepening_Toolbox
                         int idealW = _control.GetOptimalPaletteWidth();
                         EnforceDockedPaletteWidth(_paletteSet, idealW);
                     }
+                }
+            }
+            catch { }
+        }
+
+        public static void RefreshPaletteShortcuts()
+        {
+            RefreshLocalPaletteOnly();
+            try
+            {
+                System.Reflection.Assembly selfAsm = typeof(Commands).Assembly;
+                foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (asm == selfAsm || asm.FullName == null || !asm.FullName.StartsWith("XY_Toolbox", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        Type t = asm.GetType("XY_Deepening_Toolbox.Commands");
+                        if (t != null)
+                        {
+                            System.Reflection.MethodInfo m = t.GetMethod("RefreshLocalPaletteOnly",
+                                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                            if (m != null) m.Invoke(null, null);
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }
@@ -2237,7 +2446,7 @@ namespace XY_Deepening_Toolbox
             Database db = doc.Database;
             Editor ed = doc.Editor;
 
-            PromptNestedEntityOptions opt = new PromptNestedEntityOptions("\n>> 请点选要修改的属性文字 (同名图块将全部同步更新，按ESC或回车退出): ");
+            PromptNestedEntityOptions opt = new PromptNestedEntityOptions("\n>> 请点选要精修的门窗编号或图块属性文字 (支持字高/字体/图层颜色与镜像对称挪位，按ESC或回车退出): ");
             PromptNestedEntityResult res = ed.GetNestedEntity(opt);
             if (res.Status != PromptStatus.OK) return;
 
@@ -2930,7 +3139,7 @@ namespace XY_Deepening_Toolbox
             AddItem(pnlScroll, ref top, "CMD_BLOCK_STYLE", "11. 块内改色与线型 (穿透刷样式)", "(免炸开点选/拉框改块内颜色与线型，含吸管与联动/独占)", "KYS, XKS, KYX");
             AddItem(pnlScroll, ref top, "CMD_FIX_TEXT", "11. 翻正反字 (智能纠正反字)", "(大面积框选穿透原位纠偏镜像文字，几何中心不移位)", "FZW, XFZ");
             AddItem(pnlScroll, ref top, "CMD_BLOCK_STRETCH", "11. 原位编块 (免在位拉伸平移)", "(外部框选块内线条静默S拉伸或M平移，无感修改)", "XKB, XLS");
-            AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "12. 属性修改 (字高与位置调整)", "(可视化调整属性文字字高、动态Jig平移拖拽，模型与视口全联动)", "XSY, MW, MY, XGA");
+            AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "12. 门窗编号精修 (字高/字体/对称挪位)", "(专为天正门窗块与属性块打造：合并编号、改字体字高层色、镜像对称平移)", "XSY, MW, MY, XGA");
             AddItem(pnlScroll, ref top, "CMD_BLOCK_ZERO", "13. 图块归零 (深度归至0层)", "(穿透各级嵌套块，强制将内部全部图元深度归入0层)", "XGL, B0");
 
             top += 6;
@@ -3070,87 +3279,12 @@ namespace XY_Deepening_Toolbox
 
         private string UpdateShortcutsLsp()
         {
-            string lspPath = "";
-            try
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ShortcutItem item in _items)
             {
-                string dir = Path.GetDirectoryName(_iniPath);
-                lspPath = Path.Combine(dir, "shortcuts.lsp");
-                string forwardLspPath = lspPath.Replace("\\", "/");
-
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.AppendLine(";; ========================================================");
-                sb.AppendLine(";; XY工具箱 - 快捷键直通映射 (shortcuts.lsp 由配置面板自动生成)");
-                sb.AppendLine(";; 编码: ANSI / GBK (兼容全版本 AutoCAD)");
-                sb.AppendLine(";; ========================================================");
-                sb.AppendLine("(vl-load-com)");
-                // 清理上一次动态绑定的自定义 LISP 别名，避免删改后的旧别名残留生效
-                sb.AppendLine("(if (boundp '*XY-CUSTOM-ALIASES*) (foreach sym *XY-CUSTOM-ALIASES* (if (boundp sym) (set sym nil))))");
-                sb.AppendLine("(setq *XY-CUSTOM-ALIASES* nil)");
-
-                Dictionary<string, string> cmdTargets = new Dictionary<string, string>
-                {
-                    { "CMD_MERGE_QUICK", "_.XJH" },
-                    { "CMD_MERGE", "_.XHB" },
-                    { "CMD_VP_OVERRIDE", "_.SK" },
-                    { "CMD_FREEZE_DEEP", "_.XDJ" },
-                    { "CMD_FREEZE_THAW", "_.XJD" },
-                    { "CMD_LAYER_PURGE", "_.XQTC" },
-                    { "CMD_DETECT", "_.XTC" },
-                    { "CMD_LAYER_COMPARE", "_.LYCOMPARE" },
-                    { "CMD_LAYER_WORKBENCH", "_.XDB" },
-                    { "CMD_VP_CLONE", "_.XSK" },
-                    { "CMD_BLOCK_ERASE", "c:XY_BLOCK_ERASE" },
-                    { "CMD_BLOCK_COPY", "_.KFZ" },
-                    { "CMD_BLOCK_STYLE", "_.KYS" },
-                    { "CMD_FIX_TEXT", "_.FZW" },
-                    { "CMD_BLOCK_STRETCH", "_.XSTRETCH" },
-                    { "CMD_MOVE_TEXT", "_.XSY" },
-                    { "CMD_BLOCK_ZERO", "c:BLOCK_LAYER_ZERO" },
-                    { "CMD_PANEL", "_.XYSZ" },
-                    { "CMD_IME", "_.XSR" },
-                    { "CMD_UPDATE", "_.XGX" },
-                    { "CMD_RELOAD", "c:RELOAD" }
-                };
-
-                List<string> boundSyms = new List<string>();
-                foreach (ShortcutItem item in _items)
-                {
-                    if (cmdTargets.ContainsKey(item.Key))
-                    {
-                        string target = cmdTargets[item.Key];
-                        string[] aliases = item.InputBox.Text.Split(new char[] { ',', '，', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
-                        foreach (string a in aliases)
-                        {
-                            string alias = a.Trim().ToUpperInvariant();
-                            if (string.IsNullOrEmpty(alias)) continue;
-                            if (target.StartsWith("c:"))
-                            {
-                                sb.AppendLine(string.Format("(defun c:{0} () ({1}) (princ))", alias, target));
-                            }
-                            else
-                            {
-                                sb.AppendLine(string.Format("(defun c:{0} () (vl-cmdf \"{1}\") (princ))", alias, target));
-                            }
-                            sb.AppendLine(string.Format("(setq *XY-CUSTOM-ALIASES* (cons 'c:{0} *XY-CUSTOM-ALIASES*))", alias));
-                            boundSyms.Add(alias);
-                        }
-                    }
-                }
-
-                sb.AppendLine("(defun c:REKEY () (c:rekey))");
-                sb.AppendLine("(defun c:rekey ( / sc )");
-                sb.AppendLine(string.Format("  (setq sc (findfile \"{0}\"))", forwardLspPath));
-                sb.AppendLine("  (if (null sc) (setq sc (findfile \"shortcuts.lsp\")))");
-                sb.AppendLine("  (if (and sc (findfile sc)) (load sc))");
-                sb.AppendLine("  (princ \"\\n[XY工具箱] 快捷键全套已刷新生效！\\n\")");
-                sb.AppendLine("  (princ)");
-                sb.AppendLine(")");
-                sb.AppendLine("(princ)");
-
-                File.WriteAllText(lspPath, sb.ToString(), System.Text.Encoding.GetEncoding("gb18030"));
+                map[item.Key] = item.InputBox.Text.Trim();
             }
-            catch { }
-            return lspPath;
+            return Commands.GenerateShortcutsLspFromMap(_iniPath, map);
         }
 
         private void BtnNotepad_Click(object sender, EventArgs e)
@@ -5113,8 +5247,8 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec2, "✏️", "原位编块", ResolveHotkey(hk, "CMD_BLOCK_STRETCH", "XKB"), 
                 "原位编块 (XKB / XLS)\n免在位编辑/免炸开，直接外部框选块内线条静默S拉伸或M平移，像没成块一样无感修改", 
                 () => SendCadCommand("_.XSTRETCH "));
-            AddItemRowToSection(sec2, "🔤", "属性修改", ResolveHotkey(hk, "CMD_MOVE_TEXT", "XSY"), 
-                "属性修改 (XSY / MW / MY / XGA)\n穿透拾取图块属性文字，可视化调节字高(预设规格/微调/输入)、实时拖拽平移位置，全图同名块同名属性全部同步", 
+            AddItemRowToSection(sec2, "🚪", "门窗编号", ResolveHotkey(hk, "CMD_MOVE_TEXT", "XSY"), 
+                "门窗编号精修 (XSY / MW / MY / XGA)\n专为天正门窗导出块($DorLib等)与图块属性打造：一键合并分段编号、改字体(宋体/仿宋/SHX)/字高/图层颜色、实时拖拽平移(自动保持镜像与旋转门块严格对称)", 
                 () => SendCadCommand("_.XSY "));
             AddItemRowToSection(sec2, "🧹", "图块归零", ResolveHotkey(hk, "CMD_BLOCK_ZERO", "XGL"), 
                 "图块归零 (XGL)\n穿透嵌套块，彻底清洗全图所有图块内部图元至0层，颜色线型归ByLayer", 

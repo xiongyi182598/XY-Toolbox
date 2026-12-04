@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,6 +10,7 @@ using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
 using AttributeWorkbench.Services;
+using TextFilterWorkbench.Services;
 
 namespace AttributeWorkbench.Views
 {
@@ -17,8 +18,8 @@ namespace AttributeWorkbench.Views
     {
         private static readonly string DialogXaml = @"<Window xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
         xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
-        Title=""图块属性修改 (XY-Toolbox)""
-        Width=""480"" SizeToContent=""Height""
+        Title=""门窗编号精修 · 天正门块/图块属性 (XY-Toolbox)""
+        Width=""490"" SizeToContent=""Height""
         WindowStartupLocation=""CenterScreen""
         Background=""#181B24"" Foreground=""#ECEFF4""
         FontFamily=""Segoe UI, Microsoft YaHei, 微软雅黑"" FontSize=""12""
@@ -287,6 +288,36 @@ namespace AttributeWorkbench.Views
             </StackPanel>
         </Border>
 
+        <!-- 1.2 编号字体与文字样式修改 -->
+        <Border Background=""#202534"" BorderBrush=""#323B4E"" BorderThickness=""1"" CornerRadius=""6""
+                Padding=""12,10"" Margin=""0,0,0,8"">
+            <StackPanel>
+                <TextBlock x:Name=""txtCurFontDesc"" Text=""当前字体: Standard | 宽比: 1.0""
+                           FontSize=""11"" Foreground=""#88C0D0"" Margin=""0,0,0,6""/>
+                <Grid Margin=""0,0,0,6"">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width=""Auto""/>
+                        <ColumnDefinition Width=""64""/>
+                        <ColumnDefinition Width=""6""/>
+                        <ColumnDefinition Width=""*""/>
+                        <ColumnDefinition Width=""10""/>
+                        <ColumnDefinition Width=""110""/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text=""编号字体:"" Foreground=""#ECEFF4"" FontWeight=""SemiBold"" FontSize=""12"" VerticalAlignment=""Center"" Grid.Column=""0"" Margin=""0,0,6,0""/>
+                    <TextBox x:Name=""txtFontFilter"" Grid.Column=""1"" Height=""30"" FontSize=""11"" VerticalContentAlignment=""Center""
+                             ToolTip=""输入关键词快速筛选字体（如 宋 / 仿宋 / tssd）""/>
+                    <ComboBox x:Name=""cboFont"" Grid.Column=""3"" Height=""30"" FontSize=""12"" VerticalContentAlignment=""Center""/>
+                    <Button x:Name=""btnApplyFont"" Content=""⚡ 应用字体"" Grid.Column=""5"" Height=""30"" Style=""{StaticResource BtnSuccess}"" FontSize=""12""/>
+                </Grid>
+                <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
+                    <CheckBox x:Name=""chkFontKeepWidth"" Content=""保持原宽比"" IsChecked=""True"" Foreground=""#A3BE8C"" FontSize=""11"" VerticalAlignment=""Center"" Margin=""0,0,10,0""/>
+                    <CheckBox x:Name=""chkFontOverrideWidth"" Content=""统一宽比:"" IsChecked=""False"" Foreground=""#D8DEE9"" FontSize=""11"" VerticalAlignment=""Center"" Margin=""0,0,4,0""/>
+                    <TextBox x:Name=""txtFontWidthFactor"" Text=""1.0"" Width=""42"" Height=""22"" FontSize=""11"" HorizontalContentAlignment=""Center"" VerticalContentAlignment=""Center"" IsEnabled=""False"" Margin=""0,0,12,0""/>
+                    <CheckBox x:Name=""chkFontFlattenNormal"" Content=""归正倾斜法线"" IsChecked=""True"" Foreground=""#88C0D0"" FontSize=""11"" VerticalAlignment=""Center""/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
         <!-- 2. 门窗复合编号排版 (仅在检测到物理相邻的复合多段时激活) -->
         <Border x:Name=""borderMultiPart"" Background=""#1B241E"" BorderBrush=""#304A38"" BorderThickness=""1""
                 CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,8"" Visibility=""Collapsed"">
@@ -354,7 +385,7 @@ namespace AttributeWorkbench.Views
                 <ColumnDefinition Width=""8""/>
                 <ColumnDefinition Width=""80""/>
             </Grid.ColumnDefinitions>
-            <Button x:Name=""btnPickNext"" Content=""🎯 点选下一个属性文字"" Style=""{StaticResource BtnBase}""
+            <Button x:Name=""btnPickNext"" Content=""🎯 点选下一处门窗/块编号"" Style=""{StaticResource BtnBase}""
                     Height=""36"" Grid.Column=""0"" Background=""#26344A"" Foreground=""#88C0D0"" FontWeight=""Bold"" FontSize=""12""/>
             <Button x:Name=""btnClose"" Content=""关闭"" Style=""{StaticResource BtnBase}""
                     Height=""36"" Grid.Column=""2"" Padding=""12,0""/>
@@ -379,6 +410,17 @@ namespace AttributeWorkbench.Views
         private Button _btnPickLayer;
         private ComboBox _cboColor;
         private Button _btnApplyLayerColor;
+
+        private TextBlock _txtCurFontDesc;
+        private TextBox _txtFontFilter;
+        private ComboBox _cboFont;
+        private Button _btnApplyFont;
+        private CheckBox _chkFontKeepWidth;
+        private CheckBox _chkFontOverrideWidth;
+        private TextBox _txtFontWidthFactor;
+        private CheckBox _chkFontFlattenNormal;
+        private List<FontChoiceItem> _fontCatalog;
+        private List<string> _drawingStyles;
 
         private Border _borderMultiPart;
         private TextBlock _txtMultiPartPreview;
@@ -425,7 +467,17 @@ namespace AttributeWorkbench.Views
             _cboColor           = (ComboBox)_window.FindName("cboColor");
             _btnApplyLayerColor = (Button)_window.FindName("btnApplyLayerColor");
 
+            _txtCurFontDesc       = (TextBlock)_window.FindName("txtCurFontDesc");
+            _txtFontFilter        = (TextBox)_window.FindName("txtFontFilter");
+            _cboFont              = (ComboBox)_window.FindName("cboFont");
+            _btnApplyFont         = (Button)_window.FindName("btnApplyFont");
+            _chkFontKeepWidth     = (CheckBox)_window.FindName("chkFontKeepWidth");
+            _chkFontOverrideWidth = (CheckBox)_window.FindName("chkFontOverrideWidth");
+            _txtFontWidthFactor   = (TextBox)_window.FindName("txtFontWidthFactor");
+            _chkFontFlattenNormal = (CheckBox)_window.FindName("chkFontFlattenNormal");
+
             InitColorOptions();
+            InitFontOptions();
 
             _borderMultiPart            = (Border)_window.FindName("borderMultiPart");
             _txtMultiPartPreview        = (TextBlock)_window.FindName("txtMultiPartPreview");
@@ -457,6 +509,16 @@ namespace AttributeWorkbench.Views
             _btnApplyLayerColor.Click += delegate { ApplyLayerAndColor(); };
             _cboColor.SelectionChanged += CboColor_SelectionChanged;
 
+            _txtFontFilter.TextChanged += delegate { PopulateFontCombo(_txtFontFilter.Text != null ? _txtFontFilter.Text.Trim() : ""); };
+            _btnApplyFont.Click        += delegate { ApplyFont(); };
+            _chkFontKeepWidth.Checked  += delegate { if (_chkFontOverrideWidth.IsChecked == true) _chkFontOverrideWidth.IsChecked = false; };
+            _chkFontOverrideWidth.Checked += delegate
+            {
+                _txtFontWidthFactor.IsEnabled = true;
+                if (_chkFontKeepWidth.IsChecked == true) _chkFontKeepWidth.IsChecked = false;
+            };
+            _chkFontOverrideWidth.Unchecked += delegate { _txtFontWidthFactor.IsEnabled = false; };
+
             _btnApplyScheme.Click    += delegate { ExecuteMultiPartScheme(); };
             _btnStartMoveJig.Click   += BtnStartMoveJig_Click;
             _btnPickNext.Click       += BtnPickNext_Click;
@@ -471,10 +533,11 @@ namespace AttributeWorkbench.Views
 
         private void UpdateUiFromTarget()
         {
-            try { _window.Title = string.Format("图块属性修改 (XY-Toolbox Build {0})", XY_Deepening_Toolbox.Commands.CurrentBuildVersion); } catch { }
+            try { _window.Title = string.Format("门窗编号精修 · 门块/图块属性 (XY-Toolbox Build {0})", XY_Deepening_Toolbox.Commands.CurrentBuildVersion); } catch { }
             _txtBlockTitle.Text = string.Format("图块: 【{0}】  |  标签: 【{1}】", _target.BlockName, _target.Tag);
             _txtCurHeightVal.Text = _target.CurrentHeight.ToString("0.###");
             _txtNewHeight.Text    = _target.CurrentHeight.ToString("0.###");
+            UpdateCurrentFontSummary();
 
             if (_target.HasMultipleParts)
             {
@@ -668,6 +731,142 @@ namespace AttributeWorkbench.Views
             }
         }
 
+        private class ExistingStyleChoice
+        {
+            public string StyleName { get; set; }
+        }
+
+        private void InitFontOptions()
+        {
+            try { _fontCatalog = TextFontReplaceService.GetFontCatalog(); } catch { _fontCatalog = new List<FontChoiceItem>(); }
+            try { _drawingStyles = _doc != null ? AttributeModifyService.GetAllTextStyleNames(_doc.Database) : new List<string>(); } catch { _drawingStyles = new List<string>(); }
+            PopulateFontCombo("");
+        }
+
+        private void PopulateFontCombo(string filter)
+        {
+            if (_cboFont == null) return;
+            _cboFont.Items.Clear();
+
+            if (_fontCatalog != null)
+            {
+                foreach (FontChoiceItem item in _fontCatalog)
+                {
+                    if (!string.IsNullOrEmpty(filter))
+                    {
+                        bool hit = (item.DisplayName != null && item.DisplayName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                   (item.PrimaryFont != null && item.PrimaryFont.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                   (item.BigFont != null && item.BigFont.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (!hit) continue;
+                    }
+                    _cboFont.Items.Add(new ComboBoxItem { Content = item.DisplayName, Tag = item });
+                }
+            }
+
+            if (_drawingStyles != null)
+            {
+                foreach (string stName in _drawingStyles)
+                {
+                    if (!string.IsNullOrEmpty(filter) && stName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    _cboFont.Items.Add(new ComboBoxItem
+                    {
+                        Content = "[图面样式] " + stName,
+                        Tag = new ExistingStyleChoice { StyleName = stName }
+                    });
+                }
+            }
+
+            if (_cboFont.Items.Count > 0) _cboFont.SelectedIndex = 0;
+        }
+
+        private void UpdateCurrentFontSummary()
+        {
+            if (_txtCurFontDesc == null || _target == null) return;
+            string style = string.IsNullOrEmpty(_target.CurrentStyleName) ? "Standard" : _target.CurrentStyleName;
+            string font = string.IsNullOrEmpty(_target.CurrentFontDesc) ? style : _target.CurrentFontDesc;
+            double wf = _target.CurrentWidthFactor > 0.001 ? _target.CurrentWidthFactor : 1.0;
+            _txtCurFontDesc.Text = string.Format("当前字体: {0} | 样式: {1} | 宽比: {2:0.##}", font, style, wf);
+        }
+
+        private HashSet<ObjectId> PromptWindowAllowedBlockIds(string promptMsg)
+        {
+            if (_radSyncAll.IsChecked != true || _chkWindowSelect.IsChecked != true || _doc == null) return null;
+            _window.Visibility = Visibility.Hidden;
+            try
+            {
+                PromptSelectionOptions pso = new PromptSelectionOptions();
+                pso.MessageForAdding = promptMsg;
+                PromptSelectionResult psr = _doc.Editor.GetSelection(pso);
+                if (psr.Status == PromptStatus.OK && psr.Value != null)
+                {
+                    return new HashSet<ObjectId>(psr.Value.GetObjectIds());
+                }
+            }
+            finally
+            {
+                _window.Visibility = Visibility.Visible;
+                _window.Activate();
+            }
+            return null;
+        }
+
+        private void ApplyFont()
+        {
+            if (_target == null || _doc == null || _cboFont == null) return;
+            ComboBoxItem selItem = _cboFont.SelectedItem as ComboBoxItem;
+            if (selItem == null || selItem.Tag == null)
+            {
+                MessageBox.Show("请先选择需要应用的目标字体或文字样式！", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            double? overrideW = null;
+            if (_chkFontOverrideWidth != null && _chkFontOverrideWidth.IsChecked == true)
+            {
+                double w;
+                if (!double.TryParse((_txtFontWidthFactor.Text ?? "").Trim(), out w) || w <= 0)
+                {
+                    MessageBox.Show("请输入大于 0 的有效宽度因子（如 0.75 或 1.0）！", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                overrideW = w;
+            }
+
+            FontChoiceItem fontChoice = selItem.Tag as FontChoiceItem;
+            ExistingStyleChoice existingChoice = selItem.Tag as ExistingStyleChoice;
+            string explicitStyle = existingChoice != null ? existingChoice.StyleName : null;
+
+            bool syncAll = (_radSyncAll.IsChecked == true);
+            bool preserveW = (_chkFontKeepWidth == null || _chkFontKeepWidth.IsChecked == true);
+            bool flattenNorm = (_chkFontFlattenNormal == null || _chkFontFlattenNormal.IsChecked == true);
+            HashSet<ObjectId> allowedIds = PromptWindowAllowedBlockIds("\n>> 请框选需要限定同步字体的门窗图块范围 (回车同步全图): ");
+
+            try
+            {
+                int count = 0;
+                string appliedStyle = "";
+                using (_doc.LockDocument())
+                {
+                    count = AttributeModifyService.ModifyAttributeFont(
+                        _doc.Database, _target, fontChoice, explicitStyle,
+                        preserveW, overrideW, flattenNorm, syncAll, allowedIds, out appliedStyle);
+                }
+                _doc.Editor.Regen();
+                UpdateCurrentFontSummary();
+
+                string scopeNote = syncAll
+                    ? string.Format("（同步更新了 {0} 处图块{1}）", count, allowedIds != null ? "框选范围" : "")
+                    : "（仅当前单图块）";
+                string targetFontLabel = fontChoice != null ? fontChoice.DisplayName : explicitStyle;
+                _doc.Editor.WriteMessage(string.Format("\n[XY工具箱] 门窗/属性编号【{0}】字体已切换为 [{1}]（样式: {2}）！{3}\n",
+                    _target.Tag, targetFontLabel, appliedStyle, scopeNote));
+            }
+            catch (System.Exception ex)
+            {
+                MessageBox.Show("修改字体失败: " + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
         private void ApplyLayerAndColor()
         {
             if (_target == null || _doc == null) return;
@@ -687,27 +886,7 @@ namespace AttributeWorkbench.Views
 
             bool syncAll = (_radSyncAll.IsChecked == true);
             bool useWindowSel = (_chkWindowSelect.IsChecked == true);
-            HashSet<ObjectId> allowedIds = null;
-
-            if (syncAll && useWindowSel)
-            {
-                _window.Visibility = Visibility.Hidden;
-                try
-                {
-                    PromptSelectionOptions pso = new PromptSelectionOptions();
-                    pso.MessageForAdding = "\n>> 请框选需要限定同步图层颜色的门窗图块范围 (回车同步全图): ";
-                    PromptSelectionResult psr = _doc.Editor.GetSelection(pso);
-                    if (psr.Status == PromptStatus.OK && psr.Value != null)
-                    {
-                        allowedIds = new HashSet<ObjectId>(psr.Value.GetObjectIds());
-                    }
-                }
-                finally
-                {
-                    _window.Visibility = Visibility.Visible;
-                    _window.Activate();
-                }
-            }
+            HashSet<ObjectId> allowedIds = PromptWindowAllowedBlockIds("\n>> 请框选需要限定同步图层颜色的门窗图块范围 (回车同步全图): ");
 
             try
             {

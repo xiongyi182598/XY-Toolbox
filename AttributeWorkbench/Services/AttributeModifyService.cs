@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
+using TextFilterWorkbench.Services;
 
 namespace AttributeWorkbench.Services
 {
@@ -46,6 +47,9 @@ namespace AttributeWorkbench.Services
         public bool IsAlreadyMerged { get; set; }
         public string CurrentLayer { get; set; }
         public Autodesk.AutoCAD.Colors.Color CurrentColor { get; set; }
+        public string CurrentStyleName { get; set; }
+        public string CurrentFontDesc { get; set; }
+        public double CurrentWidthFactor { get; set; }
 
         public AttributeTargetInfo()
         {
@@ -116,6 +120,33 @@ namespace AttributeWorkbench.Services
                 }
             }
 
+            string curStyleName = "Standard";
+            string curFontDesc = "";
+            try
+            {
+                if (!attRef.TextStyleId.IsNull)
+                {
+                    TextStyleTableRecord ts = tr.GetObject(attRef.TextStyleId, OpenMode.ForRead, false) as TextStyleTableRecord;
+                    if (ts != null)
+                    {
+                        curStyleName = ts.Name ?? "Standard";
+                        string face = "";
+                        try { if (ts.Font != null && !string.IsNullOrEmpty(ts.Font.TypeFace)) face = ts.Font.TypeFace; } catch { }
+                        if (!string.IsNullOrEmpty(face))
+                        {
+                            curFontDesc = "TTF: " + face;
+                        }
+                        else
+                        {
+                            string pFont = ts.FileName ?? "";
+                            string bFont = ts.BigFontFileName ?? "";
+                            curFontDesc = !string.IsNullOrEmpty(bFont) ? (pFont + " + " + bFont) : pFont;
+                        }
+                    }
+                }
+            }
+            catch { }
+
             AttributeTargetInfo info = new AttributeTargetInfo
             {
                 AttributeId = attRefId,
@@ -127,6 +158,9 @@ namespace AttributeWorkbench.Services
                 CurrentHeight = attRef.Height,
                 CurrentLayer = attRef.Layer,
                 CurrentColor = attRef.Color,
+                CurrentStyleName = curStyleName,
+                CurrentFontDesc = string.IsNullOrEmpty(curFontDesc) ? curStyleName : curFontDesc,
+                CurrentWidthFactor = attRef.WidthFactor > 0.001 ? attRef.WidthFactor : 1.0,
                 PickedPoint = pickedPoint,
                 IsDynamicBlock = parentBlk.IsDynamicBlock,
                 BlockTransform = parentBlk.BlockTransform,
@@ -406,6 +440,210 @@ namespace AttributeWorkbench.Services
                 tr.Commit();
                 if (!string.IsNullOrEmpty(newLayer)) target.CurrentLayer = newLayer;
                 if (newColor != null) target.CurrentColor = newColor;
+            }
+
+            return syncCount;
+        }
+
+        /// <summary>
+        /// 获取当前图纸中所有文字样式名称列表
+        /// </summary>
+        public static List<string> GetAllTextStyleNames(Database db)
+        {
+            List<string> list = new List<string>();
+            if (db == null) return list;
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                TextStyleTable tst = tr.GetObject(db.TextStyleTableId, OpenMode.ForRead) as TextStyleTable;
+                if (tst != null)
+                {
+                    foreach (ObjectId sid in tst)
+                    {
+                        TextStyleTableRecord ts = tr.GetObject(sid, OpenMode.ForRead) as TextStyleTableRecord;
+                        if (ts != null && !string.IsNullOrEmpty(ts.Name) && !ts.Name.Contains("|"))
+                        {
+                            list.Add(ts.Name);
+                        }
+                    }
+                }
+                tr.Commit();
+            }
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
+        }
+
+        /// <summary>
+        /// 统一对 DBText（兼容 AttributeReference 与 AttributeDefinition）应用新文字样式/宽比/法线归正
+        /// </summary>
+        private static void ApplyFontToDbText(
+            DBText txt,
+            Database db,
+            ObjectId targetStyleId,
+            bool preserveWidthFactor,
+            double? overrideWidthFactor,
+            bool flattenNormal)
+        {
+            if (txt == null || targetStyleId.IsNull) return;
+            txt.UpgradeOpen();
+
+            double origW = txt.WidthFactor;
+            if (origW <= 0.001) origW = 1.0;
+
+            if (flattenNormal && !txt.Normal.IsEqualTo(Vector3d.ZAxis, new Tolerance(1e-6, 1e-6)))
+            {
+                Point3d oldPos = txt.Position;
+                Point3d oldAlign = txt.AlignmentPoint;
+                Vector3d dirEcs = new Vector3d(Math.Cos(txt.Rotation), Math.Sin(txt.Rotation), 0.0);
+                Vector3d dirWcs = dirEcs.TransformBy(txt.Ecs);
+                double preservedRot = Math.Atan2(dirWcs.Y, dirWcs.X);
+
+                txt.Normal = Vector3d.ZAxis;
+                txt.Position = oldPos;
+                if (txt.Justify != AttachmentPoint.BaseLeft)
+                {
+                    try { txt.AlignmentPoint = oldAlign; } catch { }
+                }
+                txt.Rotation = preservedRot;
+            }
+
+            txt.TextStyleId = targetStyleId;
+            if (overrideWidthFactor.HasValue && overrideWidthFactor.Value > 0.001)
+            {
+                txt.WidthFactor = overrideWidthFactor.Value;
+            }
+            else if (preserveWidthFactor)
+            {
+                txt.WidthFactor = origW;
+            }
+
+            SafeAdjustAlignment(txt, db);
+            txt.RecordGraphicsModified(true);
+        }
+
+        /// <summary>
+        /// 批量更新属性文字字体/文字样式（直接创建专用样式隔离无关文字，支持母块定义与全图同名块联动）
+        /// </summary>
+        public static int ModifyAttributeFont(
+            Database db,
+            AttributeTargetInfo target,
+            FontChoiceItem fontChoice,
+            string explicitStyleName,
+            bool preserveWidthFactor,
+            double? overrideWidthFactor,
+            bool flattenNormal,
+            bool syncAllBlocks,
+            HashSet<ObjectId> allowedBlockIds,
+            out string appliedStyleName)
+        {
+            appliedStyleName = "";
+            if (db == null || target == null) return 0;
+            if (fontChoice == null && string.IsNullOrEmpty(explicitStyleName)) return 0;
+
+            int syncCount = 0;
+
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                ObjectId targetStyleId = ObjectId.Null;
+                if (fontChoice != null)
+                {
+                    targetStyleId = TextFontReplaceService.GetOrCreateTextStyleForFont(db, tr, fontChoice, false, out appliedStyleName);
+                }
+                else if (!string.IsNullOrEmpty(explicitStyleName))
+                {
+                    TextStyleTable tst = tr.GetObject(db.TextStyleTableId, OpenMode.ForRead) as TextStyleTable;
+                    if (tst != null && tst.Has(explicitStyleName))
+                    {
+                        targetStyleId = tst[explicitStyleName];
+                    }
+                }
+
+                if (targetStyleId.IsNull) return 0;
+
+                TextStyleTableRecord appliedRec = tr.GetObject(targetStyleId, OpenMode.ForRead, false) as TextStyleTableRecord;
+                if (appliedRec != null) appliedStyleName = appliedRec.Name ?? "";
+
+                HashSet<string> targetTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (target.HasMultipleParts)
+                {
+                    foreach (AttributePartInfo p in target.RelatedParts) targetTags.Add(p.Tag);
+                }
+                else
+                {
+                    targetTags.Add(target.Tag);
+                }
+
+                // 1. 修改当前选中图块内的属性
+                BlockReference currentBlk = tr.GetObject(target.ParentBlockId, OpenMode.ForRead) as BlockReference;
+                if (currentBlk != null)
+                {
+                    foreach (ObjectId attId in currentBlk.AttributeCollection)
+                    {
+                        AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                        if (att != null && targetTags.Contains(att.Tag))
+                        {
+                            ApplyFontToDbText(att, db, targetStyleId, preserveWidthFactor, overrideWidthFactor, flattenNormal);
+                            if (attId == target.AttributeId)
+                            {
+                                syncCount++;
+                                target.CurrentWidthFactor = att.WidthFactor > 0.001 ? att.WidthFactor : 1.0;
+                            }
+                        }
+                    }
+                    try { currentBlk.UpgradeOpen(); currentBlk.RecordGraphicsModified(true); } catch { }
+                }
+
+                if (!syncAllBlocks)
+                {
+                    tr.Commit();
+                    target.CurrentStyleName = appliedStyleName;
+                    if (fontChoice != null) target.CurrentFontDesc = fontChoice.DisplayName;
+                    else target.CurrentFontDesc = appliedStyleName;
+                    return syncCount > 0 ? 1 : 0;
+                }
+
+                // 2. 更新母块定义中的 AttributeDefinition
+                BlockTableRecord btr = tr.GetObject(target.BlockTableRecordId, OpenMode.ForWrite) as BlockTableRecord;
+                if (btr != null)
+                {
+                    foreach (ObjectId entId in btr)
+                    {
+                        AttributeDefinition attDef = tr.GetObject(entId, OpenMode.ForRead) as AttributeDefinition;
+                        if (attDef != null && targetTags.Contains(attDef.Tag))
+                        {
+                            ApplyFontToDbText(attDef, db, targetStyleId, preserveWidthFactor, overrideWidthFactor, flattenNormal);
+                        }
+                    }
+                }
+
+                // 3. 同步全图同名块实例（支持框选范围过滤）
+                foreach (ObjectId refId in target.AllBlockReferenceIds)
+                {
+                    if (refId == target.ParentBlockId) continue;
+                    if (allowedBlockIds != null && !allowedBlockIds.Contains(refId)) continue;
+
+                    BlockReference bRef = tr.GetObject(refId, OpenMode.ForRead) as BlockReference;
+                    if (bRef == null) continue;
+
+                    bool touched = false;
+                    foreach (ObjectId attId in bRef.AttributeCollection)
+                    {
+                        AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                        if (att != null && targetTags.Contains(att.Tag))
+                        {
+                            ApplyFontToDbText(att, db, targetStyleId, preserveWidthFactor, overrideWidthFactor, flattenNormal);
+                            touched = true;
+                        }
+                    }
+                    if (touched)
+                    {
+                        try { bRef.UpgradeOpen(); bRef.RecordGraphicsModified(true); } catch { }
+                        syncCount++;
+                    }
+                }
+
+                tr.Commit();
+                target.CurrentStyleName = appliedStyleName;
+                target.CurrentFontDesc = fontChoice != null ? fontChoice.DisplayName : appliedStyleName;
             }
 
             return syncCount;
