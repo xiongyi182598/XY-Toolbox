@@ -27,6 +27,7 @@ namespace TextFilterWorkbench.Commands
         [CommandMethod("XSW")]
         public void QuickTextSelect()
         {
+            if (XY_Deepening_Toolbox.Commands.TryForwardToLatestType(typeof(TextFilterCommands), "QuickTextSelect")) return;
             Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
             if (doc == null) return;
             Editor ed = doc.Editor;
@@ -179,11 +180,13 @@ namespace TextFilterWorkbench.Commands
 
         // ========================================================
         // 核心命令 2: 唤起可视化文字智能选择看板 (XTXD / XY_TEXTFILTER)
+        // 支持 UsePickSet 保留用户已在图面夹点选中的文字
         // ========================================================
-        [CommandMethod("XTXD")]
-        [CommandMethod("XY_TEXTFILTER")]
+        [CommandMethod("XTXD", CommandFlags.Modal | CommandFlags.UsePickSet)]
+        [CommandMethod("XY_TEXTFILTER", CommandFlags.Modal | CommandFlags.UsePickSet)]
         public void ShowTextFilterDialog()
         {
+            if (XY_Deepening_Toolbox.Commands.TryForwardToLatestType(typeof(TextFilterCommands), "ShowTextFilterDialog")) return;
             Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
             if (doc == null) return;
 
@@ -194,6 +197,46 @@ namespace TextFilterWorkbench.Commands
             catch (System.Exception ex)
             {
                 doc.Editor.WriteMessage(string.Format("\n[错误] 打开文字智能过滤工作台失败: {0}\n", ex.Message));
+            }
+        }
+
+        // ========================================================
+        // 核心命令 2B: 更换字体快捷入口 (XGZ / HZT / XY_CHANGEFONT) —— 直接呼出一体化文字看板的换字体模式
+        // ========================================================
+        [CommandMethod("XGZ", CommandFlags.Modal | CommandFlags.UsePickSet)]
+        [CommandMethod("HZT", CommandFlags.Modal | CommandFlags.UsePickSet)]
+        [CommandMethod("XY_CHANGEFONT", CommandFlags.Modal | CommandFlags.UsePickSet)]
+        public void QuickChangeTextFont()
+        {
+            if (XY_Deepening_Toolbox.Commands.TryForwardToLatestType(typeof(TextFilterCommands), "QuickChangeTextFont")) return;
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            Editor ed = doc.Editor;
+
+            try
+            {
+                PromptSelectionResult implied = ed.SelectImplied();
+                if (implied.Status != PromptStatus.OK || implied.Value == null || implied.Value.Count == 0)
+                {
+                    PromptSelectionOptions pso = new PromptSelectionOptions();
+                    pso.MessageForAdding = "\n>> [文字看板·换字体 XGZ] 请框选或点选要改字体/字高/方向的文字（或直接回车进入全图筛选）: ";
+                    PromptSelectionResult sel = ed.GetSelection(pso);
+                    if (sel.Status == PromptStatus.OK && sel.Value != null && sel.Value.Count > 0)
+                    {
+                        ed.SetImpliedSelection(sel.Value.GetObjectIds());
+                    }
+                    else if (sel.Status == PromptStatus.Cancel)
+                    {
+                        ed.WriteMessage("\n[XY 文字看板] 已取消。\n");
+                        return;
+                    }
+                }
+
+                TextFilterDialog.ShowDialog(doc.Database, doc.Editor, true);
+            }
+            catch (System.Exception ex)
+            {
+                ed.WriteMessage(string.Format("\n[错误] 打开文字看板失败: {0}\n", ex.Message));
             }
         }
 

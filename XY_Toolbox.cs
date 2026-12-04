@@ -33,6 +33,10 @@ namespace XY_Deepening_Toolbox
             {
                 // 初始化输入法智能自动切换模块 (命令全自动纯英文，文字全自动中文，完美复刻老李作品)
                 Commands.ImeAutoSwitchManager.Initialize();
+                // 初始化防篡改隐形工时记录引擎，并确保工时命令静态构造已绑定状态栏点击事件
+                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(WorkTimeWorkbench.Commands.WorkTimeCommands).TypeHandle);
+                WorkTimeWorkbench.Services.WorkTimeTrackerService.Initialize();
+                Commands.EnsureDocumentShortcutSyncHooked();
                 try
                 {
                     System.Threading.Tasks.Task.Factory.StartNew(() =>
@@ -71,6 +75,7 @@ namespace XY_Deepening_Toolbox
                         {
                             try
                             {
+                                WorkTimeWorkbench.Services.WorkTimeTrackerService.ShutdownAndFlushCrashCache();
                                 if (Commands.PaletteSetInstance != null)
                                 {
                                     PaletteStateManager.SaveSettings(Commands.PaletteSetInstance);
@@ -82,6 +87,7 @@ namespace XY_Deepening_Toolbox
                         {
                             try
                             {
+                                WorkTimeWorkbench.Services.WorkTimeTrackerService.ShutdownAndFlushCrashCache();
                                 if (Commands.PaletteSetInstance != null)
                                 {
                                     PaletteStateManager.SaveSettings(Commands.PaletteSetInstance);
@@ -150,7 +156,7 @@ namespace XY_Deepening_Toolbox
             Visible = true;              // 默认显示
             FloatingX = -1;
             FloatingY = -1;
-            Width = 108;                // 经典紧凑宽度 108px (严格对齐海龙~110px/天正~96px，彻底杜绝空白)
+            Width = 146;                // 紧贴最宽文字的默认紧凑宽度 (无白边、不遮挡文字且不留多余空白)
             Height = 650;
         }
     }
@@ -258,10 +264,10 @@ namespace XY_Deepening_Toolbox
                     }
                 }
 
-                // 优化旧版过宽的默认值：旧版默认 260px/150px 右侧留白过多，新版统一对齐海龙/天正精简紧凑宽度 108px
-                if (settings.Width > 115 && settings.Width <= 500)
+                // 兼容历史过窄(108px)或含白滚动条偏宽(>=172px)的旧配置，首次统一回正到自适应精准宽度
+                if (settings.Width < 130 || settings.Width > 172)
                 {
-                    settings.Width = 108;
+                    settings.Width = 0; // 交由 ToolboxControl 动态按文字宽度测算
                 }
 
                 // 自愈保护：如果被误保存为 None 但并没有有效的浮动屏幕坐标，自动修正为默认右侧吸附
@@ -339,7 +345,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 202;
+        public static readonly int CurrentBuildVersion = 225;
 
         public static string GetApplicationDirectory()
         {
@@ -378,9 +384,15 @@ namespace XY_Deepening_Toolbox
 
         public static bool TryForwardToLatest(string methodName, params object[] args)
         {
+            return TryForwardToLatestType(typeof(Commands), methodName, args);
+        }
+
+        public static bool TryForwardToLatestType(Type callerType, string methodName, params object[] args)
+        {
             try
             {
-                System.Reflection.Assembly currentAsm = typeof(Commands).Assembly;
+                if (callerType == null) return false;
+                System.Reflection.Assembly currentAsm = callerType.Assembly;
                 System.Reflection.Assembly latestAsm = currentAsm;
                 int maxVer = CurrentBuildVersion;
 
@@ -411,13 +423,16 @@ namespace XY_Deepening_Toolbox
 
                 if (latestAsm != currentAsm)
                 {
-                    Type latestCmdType = latestAsm.GetType("XY_Deepening_Toolbox.Commands");
-                    if (latestCmdType != null)
+                    Type latestTargetType = latestAsm.GetType(callerType.FullName);
+                    if (latestTargetType != null)
                     {
-                        System.Reflection.MethodInfo targetMethod = latestCmdType.GetMethod(methodName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                        System.Reflection.MethodInfo targetMethod = latestTargetType.GetMethod(
+                            methodName,
+                            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance);
                         if (targetMethod != null)
                         {
-                            targetMethod.Invoke(null, args);
+                            object instance = targetMethod.IsStatic ? null : Activator.CreateInstance(latestTargetType);
+                            targetMethod.Invoke(instance, args);
                             return true;
                         }
                     }
@@ -753,10 +768,16 @@ namespace XY_Deepening_Toolbox
         }
 
         private static bool _lspLoaded = false;
+        private static bool _docShortcutHooked = false;
+        private static int _shortcutsGeneration = 0;
+        private static string _latestShortcutsLspPath = "";
+        private static readonly Dictionary<Database, int> _docShortcutGens = new Dictionary<Database, int>();
+
         public static void EnsureLspLoaded()
         {
             try
             {
+                EnsureDocumentShortcutSyncHooked();
                 if (_lspLoaded) return;
                 Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
                 if (doc != null)
@@ -768,6 +789,135 @@ namespace XY_Deepening_Toolbox
                         doc.SendStringToExecute(cmd, true, false, false);
                     }
                     _lspLoaded = true;
+                }
+            }
+            catch { }
+        }
+
+        public static void EnsureDocumentShortcutSyncHooked()
+        {
+            if (_docShortcutHooked) return;
+            _docShortcutHooked = true;
+            try
+            {
+                DocumentCollection dm = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager;
+                dm.DocumentActivated += delegate(object sender, DocumentCollectionEventArgs e)
+                {
+                    SyncShortcutsToDocumentIfNeeded(e != null ? e.Document : null);
+                };
+                dm.DocumentCreated += delegate(object sender, DocumentCollectionEventArgs e)
+                {
+                    SyncShortcutsToDocumentIfNeeded(e != null ? e.Document : null);
+                };
+            }
+            catch { }
+        }
+
+        private static void SyncShortcutsToDocumentIfNeeded(Document doc)
+        {
+            try
+            {
+                if (doc == null || doc.IsDisposed || _shortcutsGeneration <= 0) return;
+                string path = _latestShortcutsLspPath;
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    path = FindToolboxFile("shortcuts.lsp");
+                }
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+                int syncedGen;
+                if (_docShortcutGens.TryGetValue(doc.Database, out syncedGen) && syncedGen >= _shortcutsGeneration)
+                {
+                    return;
+                }
+
+                string forwardPath = path.Replace("\\", "/");
+                string cmd = string.Format("(progn (vl-load-com) (load \"{0}\" nil) (princ)) ", forwardPath);
+                doc.SendStringToExecute(cmd, true, false, false);
+                _docShortcutGens[doc.Database] = _shortcutsGeneration;
+            }
+            catch { }
+        }
+
+        public static void BroadcastLoadShortcutsLsp(string lspPath)
+        {
+            try
+            {
+                EnsureDocumentShortcutSyncHooked();
+                if (string.IsNullOrEmpty(lspPath) || !File.Exists(lspPath)) return;
+                _latestShortcutsLspPath = lspPath;
+                _shortcutsGeneration++;
+
+                string forwardPath = lspPath.Replace("\\", "/");
+                string cmd = string.Format("(progn (vl-load-com) (load \"{0}\" nil) (princ)) ", forwardPath);
+                DocumentCollection dm = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager;
+                foreach (Document doc in dm)
+                {
+                    if (doc == null || doc.IsDisposed) continue;
+                    try
+                    {
+                        doc.SendStringToExecute(cmd, true, false, false);
+                        _docShortcutGens[doc.Database] = _shortcutsGeneration;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        public static Dictionary<string, string> LoadShortcutIniRawMap()
+        {
+            Dictionary<string, string> dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string iniPath = FindToolboxFile("shortcuts.ini");
+                if (!File.Exists(iniPath)) return dict;
+                string[] lines = File.ReadAllLines(iniPath, System.Text.Encoding.GetEncoding("gb18030"));
+                foreach (string raw in lines)
+                {
+                    string l = raw.Trim();
+                    if (string.IsNullOrEmpty(l) || l.StartsWith(";") || l.StartsWith("#") || l.StartsWith("[")) continue;
+                    int eq = l.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        string k = l.Substring(0, eq).Trim();
+                        string v = l.Substring(eq + 1).Trim();
+                        dict[k] = v;
+                    }
+                }
+            }
+            catch { }
+            return dict;
+        }
+
+        public static Dictionary<string, string> LoadShortcutIniFirstAliases()
+        {
+            Dictionary<string, string> raw = LoadShortcutIniRawMap();
+            Dictionary<string, string> firsts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> kv in raw)
+            {
+                if (string.IsNullOrEmpty(kv.Value)) continue;
+                string[] tokens = kv.Value.Split(new char[] { ',', '，', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length > 0)
+                {
+                    firsts[kv.Key] = tokens[0].Trim().ToUpperInvariant();
+                }
+            }
+            return firsts;
+        }
+
+        public static void RefreshPaletteShortcuts()
+        {
+            try
+            {
+                if (_control != null && !_control.IsDisposed)
+                {
+                    _control.RefreshSectionsKeepState();
+                    if (_paletteSet != null && _paletteSet.Visible && !_paletteSet.RolledUp)
+                    {
+                        int idealW = _control.GetOptimalPaletteWidth();
+                        EnforceDockedPaletteWidth(_paletteSet, idealW);
+                    }
                 }
             }
             catch { }
@@ -813,14 +963,17 @@ namespace XY_Deepening_Toolbox
                 EnsureLspLoaded();
 
                 PaletteSettings settings = PaletteStateManager.LoadSettings();
-                int targetW = (settings.Width >= 80 && settings.Width <= 500) ? settings.Width : 108;
-                int targetH = (settings.Height >= 300 && settings.Height <= 2000) ? settings.Height : 650;
 
                 if (_paletteSet == null)
                 {
                     _isInitializing = true;
 
-                    // 1. 创建 PaletteSet，分配独立 GUID 彻底重置 AutoCAD 历史过宽缓存
+                    _control = new ToolboxControl();
+                    int idealW = _control.GetOptimalPaletteWidth();
+                    int targetW = (settings.Width >= idealW - 6 && settings.Width <= idealW + 24) ? settings.Width : idealW;
+                    int targetH = (settings.Height >= 300 && settings.Height <= 2000) ? settings.Height : 650;
+
+                    // 1. 创建 PaletteSet
                     Guid paletteId = new Guid("7F4A2B9C-5D1E-4A8F-9C3E-2B1A0D8F7E6A");
                     _paletteSet = new PaletteSet("XY工具箱", paletteId);
                     _paletteSet.Style = PaletteSetStyles.ShowAutoHideButton | 
@@ -830,10 +983,9 @@ namespace XY_Deepening_Toolbox
                     _paletteSet.MinimumSize = new Size(70, 200);
                     _paletteSet.DockEnabled = DockSides.Right | DockSides.Left;
 
-                    _control = new ToolboxControl();
                     _paletteSet.Add("XY工具箱", _control);
 
-                    // 2. 核心：在 Dock 之前先设置 Size，AutoCAD 才会以 108px 初始化停靠列
+                    // 2. 在 Dock 之前先设置精准测算的紧凑宽度，不遮挡文字且不留多余空白
                     try { _paletteSet.Size = new Size(targetW, targetH); } catch { }
 
                     // 3. 停靠方位预设
@@ -893,17 +1045,20 @@ namespace XY_Deepening_Toolbox
                 }
 
                 // 用户再次敲击 XGJ / XYSZ 时的自愈与呼出逻辑：
+                int idealExistingW = (_control != null) ? _control.GetOptimalPaletteWidth() : 146;
+                int showTargetW = (settings.Width >= idealExistingW - 6 && settings.Width <= idealExistingW + 24) ? settings.Width : idealExistingW;
+
                 if (!_paletteSet.Visible)
                 {
                     _paletteSet.Visible = true;
                     _paletteSet.RolledUp = false;
-                    EnforceDockedPaletteWidth(_paletteSet, targetW);
+                    EnforceDockedPaletteWidth(_paletteSet, showTargetW);
                     PaletteStateManager.SaveSettings(_paletteSet);
                 }
                 else if (_paletteSet.RolledUp)
                 {
                     _paletteSet.RolledUp = false;
-                    EnforceDockedPaletteWidth(_paletteSet, targetW);
+                    EnforceDockedPaletteWidth(_paletteSet, showTargetW);
                 }
                 else
                 {
@@ -2768,10 +2923,12 @@ namespace XY_Deepening_Toolbox
             AddItem(pnlScroll, ref top, "CMD_VP_CLONE", "10. 视口移植 (跨DWG无损克隆)", "(跨图纸提取布局视口，无损克隆剪裁边界与相机)", "XSK, VPCLONE");
 
             top += 6;
-            // 分组 2: 图块工具 (5项)
-            AddSectionHeader(pnlScroll, ref top, "▼ 【图块工具】 (共 5 项核心功能)", Color.FromArgb(255, 180, 80));
+            // 分组 2: 图块工具 (7项)
+            AddSectionHeader(pnlScroll, ref top, "▼ 【图块工具】 (共 7 项核心功能)", Color.FromArgb(255, 180, 80));
             AddItem(pnlScroll, ref top, "CMD_BLOCK_ERASE", "9. 穿透删除 (免炸开删图元)", "(穿透删除块内线条，按 M 键切换【联动】或【独占】)", "KSC, XSC, BDE");
-            AddItem(pnlScroll, ref top, "CMD_FIX_TEXT", "10. 翻正反字 (智能纠正反字)", "(大面积框选穿透原位纠偏镜像文字，几何中心不移位)", "FZW, XFZ");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_COPY", "10. 穿透复制 (块中块保留成块)", "(穿透大块框选原位复制物体，块中块保留为子块不炸碎)", "KFZ, XKF, XKC");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_STYLE", "11. 块内改色与线型 (穿透刷样式)", "(免炸开点选/拉框改块内颜色与线型，含吸管与联动/独占)", "KYS, XKS, KYX");
+            AddItem(pnlScroll, ref top, "CMD_FIX_TEXT", "11. 翻正反字 (智能纠正反字)", "(大面积框选穿透原位纠偏镜像文字，几何中心不移位)", "FZW, XFZ");
             AddItem(pnlScroll, ref top, "CMD_BLOCK_STRETCH", "11. 原位编块 (免在位拉伸平移)", "(外部框选块内线条静默S拉伸或M平移，无感修改)", "XKB, XLS");
             AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "12. 属性修改 (字高与位置调整)", "(可视化调整属性文字字高、动态Jig平移拖拽，模型与视口全联动)", "XSY, MW, MY, XGA");
             AddItem(pnlScroll, ref top, "CMD_BLOCK_ZERO", "13. 图块归零 (深度归至0层)", "(穿透各级嵌套块，强制将内部全部图元深度归入0层)", "XGL, B0");
@@ -2862,23 +3019,8 @@ namespace XY_Deepening_Toolbox
             try
             {
                 _iniPath = GetIniPath();
-                if (!File.Exists(_iniPath)) return;
-
-                string[] lines = File.ReadAllLines(_iniPath, System.Text.Encoding.GetEncoding("gb18030"));
-                Dictionary<string, string> dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                foreach (string raw in lines)
-                {
-                    string l = raw.Trim();
-                    if (string.IsNullOrEmpty(l) || l.StartsWith(";") || l.StartsWith("#") || l.StartsWith("[")) continue;
-                    int eq = l.IndexOf('=');
-                    if (eq > 0)
-                    {
-                        string k = l.Substring(0, eq).Trim();
-                        string v = l.Substring(eq + 1).Trim();
-                        dict[k] = v;
-                    }
-                }
+                Dictionary<string, string> dict = Commands.LoadShortcutIniRawMap();
+                if (dict.Count == 0) return;
 
                 foreach (ShortcutItem item in _items)
                 {
@@ -2911,16 +3053,12 @@ namespace XY_Deepening_Toolbox
 
                 File.WriteAllLines(_iniPath, lines.ToArray(), System.Text.Encoding.GetEncoding("gb18030"));
 
-                // 重新生成 shortcuts.lsp 映射并热重载
-                UpdateShortcutsLsp();
+                // 重新生成 shortcuts.lsp 映射并向所有已打开图纸即时加载 + 刷新左侧面板快捷键显示
+                string lspPath = UpdateShortcutsLsp();
+                Commands.BroadcastLoadShortcutsLsp(lspPath);
+                Commands.RefreshPaletteShortcuts();
 
-                Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
-                if (doc != null)
-                {
-                    doc.SendStringToExecute("(c:REKEY) ", true, false, false);
-                }
-
-                MessageBox.Show("★ 全套 17 项快捷键已成功保存并立即生效！\n您设置的新快捷键已可直接在 CAD 中使用。", 
+                MessageBox.Show("★ 全套快捷键已保存并立即生效（已同步至当前所有打开图纸与左侧工具栏）！\n无需重启 AutoCAD，可直接输入新命令使用。",
                                 "快捷键配置保存成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 this.Close();
             }
@@ -2930,12 +3068,14 @@ namespace XY_Deepening_Toolbox
             }
         }
 
-        private void UpdateShortcutsLsp()
+        private string UpdateShortcutsLsp()
         {
+            string lspPath = "";
             try
             {
                 string dir = Path.GetDirectoryName(_iniPath);
-                string lspPath = Path.Combine(dir, "shortcuts.lsp");
+                lspPath = Path.Combine(dir, "shortcuts.lsp");
+                string forwardLspPath = lspPath.Replace("\\", "/");
 
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
                 sb.AppendLine(";; ========================================================");
@@ -2943,67 +3083,74 @@ namespace XY_Deepening_Toolbox
                 sb.AppendLine(";; 编码: ANSI / GBK (兼容全版本 AutoCAD)");
                 sb.AppendLine(";; ========================================================");
                 sb.AppendLine("(vl-load-com)");
+                // 清理上一次动态绑定的自定义 LISP 别名，避免删改后的旧别名残留生效
+                sb.AppendLine("(if (boundp '*XY-CUSTOM-ALIASES*) (foreach sym *XY-CUSTOM-ALIASES* (if (boundp sym) (set sym nil))))");
+                sb.AppendLine("(setq *XY-CUSTOM-ALIASES* nil)");
 
                 Dictionary<string, string> cmdTargets = new Dictionary<string, string>
                 {
-                    { "CMD_MERGE_QUICK", "c:fast_merge_quick" },
-                    { "CMD_MERGE", "c:fast_merge" },
+                    { "CMD_MERGE_QUICK", "_.XJH" },
+                    { "CMD_MERGE", "_.XHB" },
                     { "CMD_VP_OVERRIDE", "_.SK" },
-                    { "CMD_FREEZE_DEEP", "XDJ" },
-                    { "CMD_FREEZE_THAW", "XJD" },
-                    { "CMD_LAYER_PURGE", "XQTC" },
-                    { "CMD_DETECT", "c:DETECT_ENTITY" },
-                    { "CMD_LAYER_COMPARE", "LYCOMPARE" },
+                    { "CMD_FREEZE_DEEP", "_.XDJ" },
+                    { "CMD_FREEZE_THAW", "_.XJD" },
+                    { "CMD_LAYER_PURGE", "_.XQTC" },
+                    { "CMD_DETECT", "_.XTC" },
+                    { "CMD_LAYER_COMPARE", "_.LYCOMPARE" },
+                    { "CMD_LAYER_WORKBENCH", "_.XDB" },
+                    { "CMD_VP_CLONE", "_.XSK" },
                     { "CMD_BLOCK_ERASE", "c:XY_BLOCK_ERASE" },
-                    { "CMD_FIX_TEXT", "FZW" },
-                    { "CMD_BLOCK_STRETCH", "XSTRETCH" },
-                    { "CMD_MOVE_TEXT", "c:UNIVERSAL_MOVE_TEXT" },
+                    { "CMD_BLOCK_COPY", "_.KFZ" },
+                    { "CMD_BLOCK_STYLE", "_.KYS" },
+                    { "CMD_FIX_TEXT", "_.FZW" },
+                    { "CMD_BLOCK_STRETCH", "_.XSTRETCH" },
+                    { "CMD_MOVE_TEXT", "_.XSY" },
                     { "CMD_BLOCK_ZERO", "c:BLOCK_LAYER_ZERO" },
-                    { "CMD_PANEL", "c:XYSZ" },
-                    { "CMD_IME", "XSR" },
+                    { "CMD_PANEL", "_.XYSZ" },
+                    { "CMD_IME", "_.XSR" },
                     { "CMD_UPDATE", "_.XGX" },
                     { "CMD_RELOAD", "c:RELOAD" }
                 };
 
+                List<string> boundSyms = new List<string>();
                 foreach (ShortcutItem item in _items)
                 {
                     if (cmdTargets.ContainsKey(item.Key))
                     {
                         string target = cmdTargets[item.Key];
-                        string[] aliases = item.InputBox.Text.Split(new char[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        string[] aliases = item.InputBox.Text.Split(new char[] { ',', '，', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
                         foreach (string a in aliases)
                         {
-                            string alias = a.Trim();
+                            string alias = a.Trim().ToUpperInvariant();
                             if (string.IsNullOrEmpty(alias)) continue;
                             if (target.StartsWith("c:"))
                             {
-                                sb.AppendLine(string.Format("(defun c:{0} () ({1}))", alias, target));
-                            }
-                            else if (target.StartsWith("_."))
-                            {
-                                sb.AppendLine(string.Format("(defun c:{0} () (vl-cmdf \"{1}\"))", alias, target));
+                                sb.AppendLine(string.Format("(defun c:{0} () ({1}) (princ))", alias, target));
                             }
                             else
                             {
-                                sb.AppendLine(string.Format("(defun c:{0} () (vl-cmdf \"{1}\"))", alias, target));
+                                sb.AppendLine(string.Format("(defun c:{0} () (vl-cmdf \"{1}\") (princ))", alias, target));
                             }
+                            sb.AppendLine(string.Format("(setq *XY-CUSTOM-ALIASES* (cons 'c:{0} *XY-CUSTOM-ALIASES*))", alias));
+                            boundSyms.Add(alias);
                         }
                     }
                 }
 
-                sb.AppendLine(@"(defun c:REKEY () (c:rekey))
-(defun c:rekey ( / sc )
-  (setq sc (findfile ""shortcuts.lsp""))
-  (if (and sc (findfile sc)) (load sc))
-  (princ ""\n[XY工具箱] 快捷键全套已刷新生效！\n"")
-  (princ)
-)
-(princ)
-");
+                sb.AppendLine("(defun c:REKEY () (c:rekey))");
+                sb.AppendLine("(defun c:rekey ( / sc )");
+                sb.AppendLine(string.Format("  (setq sc (findfile \"{0}\"))", forwardLspPath));
+                sb.AppendLine("  (if (null sc) (setq sc (findfile \"shortcuts.lsp\")))");
+                sb.AppendLine("  (if (and sc (findfile sc)) (load sc))");
+                sb.AppendLine("  (princ \"\\n[XY工具箱] 快捷键全套已刷新生效！\\n\")");
+                sb.AppendLine("  (princ)");
+                sb.AppendLine(")");
+                sb.AppendLine("(princ)");
 
                 File.WriteAllText(lspPath, sb.ToString(), System.Text.Encoding.GetEncoding("gb18030"));
             }
             catch { }
+            return lspPath;
         }
 
         private void BtnNotepad_Click(object sender, EventArgs e)
@@ -4734,12 +4881,91 @@ namespace XY_Deepening_Toolbox
         }
 
         private List<CategorySection> _sections = new List<CategorySection>();
+        private List<string> _measuredTexts = new List<string>();
+        private int _scrollY = 0;
+        private int _totalContentHeight = 0;
+        private WheelScrollFilter _wheelFilter = null;
+
+        private class WheelScrollFilter : IMessageFilter
+        {
+            private readonly ToolboxControl _owner;
+            private const int WM_MOUSEWHEEL = 0x020A;
+
+            public WheelScrollFilter(ToolboxControl owner)
+            {
+                _owner = owner;
+            }
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg != WM_MOUSEWHEEL || _owner == null || _owner.IsDisposed || !_owner.IsHandleCreated || !_owner.Visible)
+                    return false;
+
+                Panel body = _owner.pnlBody;
+                if (body == null || body.IsDisposed || !body.Visible) return false;
+
+                Point pt = body.PointToClient(Control.MousePosition);
+                if (!body.ClientRectangle.Contains(pt)) return false;
+
+                int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                if (delta != 0)
+                {
+                    _owner.ScrollByPixels(-Math.Sign(delta) * 44);
+                    return true;
+                }
+                return false;
+            }
+        }
 
         public void RefreshLayerList() { }
 
         public ToolboxControl()
         {
             InitializeComponent();
+        }
+
+        public int GetOptimalPaletteWidth()
+        {
+            int maxTextW = 92;
+            try
+            {
+                using (Font textFont = new Font("Microsoft YaHei", 9F, FontStyle.Regular))
+                {
+                    foreach (string s in _measuredTexts)
+                    {
+                        Size sz = TextRenderer.MeasureText(s, textFont, new Size(600, 32), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                        if (sz.Width > maxTextW) maxTextW = sz.Width;
+                    }
+                    foreach (CategorySection sec in _sections)
+                    {
+                        if (!string.IsNullOrEmpty(sec.Title))
+                        {
+                            Size hsz = TextRenderer.MeasureText(sec.Title, textFont, new Size(600, 32), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                            int need = hsz.Width + 24;
+                            if (need > maxTextW) maxTextW = need;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 左侧图标区 24px + 右侧紧凑边距 6px + AutoCAD PaletteSet 停靠边框 ~8px
+            int ideal = maxTextW + 38;
+            if (ideal < 132) ideal = 132;
+            if (ideal > 210) ideal = 210;
+            return ideal;
+        }
+
+        private void ScrollByPixels(int deltaY)
+        {
+            int maxScroll = Math.Max(0, _totalContentHeight - pnlBody.ClientSize.Height);
+            int next = Math.Max(0, Math.Min(_scrollY + deltaY, maxScroll));
+            if (next != _scrollY)
+            {
+                _scrollY = next;
+                RelayoutSections();
+                pnlBody.Invalidate();
+            }
         }
 
         private void InitializeComponent()
@@ -4762,108 +4988,167 @@ namespace XY_Deepening_Toolbox
 
             // 纯净紧凑模式：移除内部多余 Header 与 ─/✕ 按钮，对齐海龙与天正纯粹直通布局
 
-            // 2. 中间卡片手风琴容器 (海龙 1:1 炭黑底色 #21252C，单行高密度)
+            // 2. 中间卡片手风琴容器 (禁用系统白色滚动条，对齐海龙/天正无白边炭黑直通布局，支持鼠标滚轮滑动)
             pnlBody = new Panel();
             pnlBody.Dock = DockStyle.Fill;
-            pnlBody.AutoScroll = true;
+            pnlBody.AutoScroll = false;
             pnlBody.BackColor = Color.FromArgb(33, 37, 44);
             this.Controls.Add(pnlBody);
             pnlBody.BringToFront();
 
             pnlBody.Resize += (s, e) => RelayoutSections();
+            pnlBody.Paint += (s, e) => {
+                int clientH = pnlBody.ClientSize.Height;
+                int maxScroll = _totalContentHeight - clientH;
+                if (maxScroll > 4 && clientH > 20)
+                {
+                    // 仅在内容超出可视高时绘制极细暗色调位置提示条(2px)，绝不出现刺眼系统白边
+                    int thumbH = Math.Max(24, (int)((double)clientH * clientH / _totalContentHeight));
+                    int trackRange = clientH - thumbH - 4;
+                    int thumbY = 2 + (int)(trackRange * ((double)_scrollY / maxScroll));
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(72, 82, 98)))
+                    {
+                        e.Graphics.FillRectangle(br, pnlBody.ClientSize.Width - 2, thumbY, 2, thumbH);
+                    }
+                }
+            };
 
             BuildHailongFunctionalSections();
         }
 
+        private static string ResolveHotkey(Dictionary<string, string> custom, string key, string fallback)
+        {
+            string val;
+            if (custom != null && custom.TryGetValue(key, out val) && !string.IsNullOrEmpty(val))
+            {
+                return val;
+            }
+            return fallback;
+        }
+
+        public void RefreshSectionsKeepState()
+        {
+            Dictionary<string, bool> expMap = new Dictionary<string, bool>();
+            foreach (CategorySection sec in _sections)
+            {
+                expMap[sec.Title] = sec.IsExpanded;
+            }
+            BuildHailongFunctionalSections(expMap);
+        }
+
         private void BuildHailongFunctionalSections()
+        {
+            BuildHailongFunctionalSections(null);
+        }
+
+        private void BuildHailongFunctionalSections(Dictionary<string, bool> expMap)
         {
             pnlBody.Controls.Clear();
             _sections.Clear();
+            _measuredTexts.Clear();
+            Dictionary<string, string> hk = Commands.LoadShortcutIniFirstAliases();
+
+            bool exp1 = (expMap != null && expMap.ContainsKey("图层工具")) ? expMap["图层工具"] : true;
+            bool exp2 = (expMap != null && expMap.ContainsKey("图块与文字")) ? expMap["图块与文字"] : true;
+            bool exp3 = (expMap != null && expMap.ContainsKey("辅助工具")) ? expMap["辅助工具"] : false;
+            bool exp4 = (expMap != null && expMap.ContainsKey("系统设置")) ? expMap["系统设置"] : true;
 
             // 分类 1: 图层工具 (默认展开，单行高密度排布)
-            CategorySection sec1 = CreateCategorySection("图层工具", 10, true);
-            AddItemRowToSection(sec1, "🎨", "图层合并", "XHB", 
+            CategorySection sec1 = CreateCategorySection("图层工具", 10, exp1);
+            AddItemRowToSection(sec1, "🎨", "图层合并", ResolveHotkey(hk, "CMD_MERGE", "XHB"), 
                 "图层合并 (XHB)\n弹出独立可视化面板：前缀规范/层名修改/颜色线型/属性继承", 
                 () => Commands.ShowLayerMergeDialog());
-            AddItemRowToSection(sec1, "⚡", "极速合层", "XJH", 
+            AddItemRowToSection(sec1, "⚡", "极速合层", ResolveHotkey(hk, "CMD_MERGE_QUICK", "XJH"), 
                 "极速合层 (XJH)\n免弹窗图面直选：连续点选源图元与目标图元，秒级彻底合并", 
-                () => SendCadCommand("XJH "));
-            AddItemRowToSection(sec1, "🧹", "清理空层", "XQTC", 
+                () => SendCadCommand("_.XJH "));
+            AddItemRowToSection(sec1, "🧹", "清理空层", ResolveHotkey(hk, "CMD_LAYER_PURGE", "XQTC"), 
                 "清理空层 (XQTC)\n0.05秒极速物理安全移除全部未使用空图层 (绝对保护0层/Defpoints/当前层)", 
-                () => SendCadCommand("XQTC "));
-            AddItemRowToSection(sec1, "❄️", "穿透冻结", "XDJ", 
+                () => SendCadCommand("_.XQTC "));
+            AddItemRowToSection(sec1, "❄️", "穿透冻结", ResolveHotkey(hk, "CMD_FREEZE_DEEP", "XDJ"), 
                 "穿透冻结 (XDJ)\n穿透嵌套块深度拾取子图元，视口/模型即时冻结图层 [连续点选时敲U撤销] (别名: XDK, XDF)", 
-                () => SendCadCommand("XDJ "));
-            AddItemRowToSection(sec1, "☀️", "逐步解冻", "XJD", 
+                () => SendCadCommand("_.XDJ "));
+            AddItemRowToSection(sec1, "☀️", "逐步解冻", ResolveHotkey(hk, "CMD_FREEZE_THAW", "XJD"), 
                 "逐步解冻 (XJD)\n单步逐级恢复历史冻结图层，连续回车逐步倒退，不干扰绘图 (全解命令: XHF)", 
-                () => SendCadCommand("XJD "));
-            AddItemRowToSection(sec1, "🔍", "图元探测", "XTC", 
+                () => SendCadCommand("_.XJD "));
+            AddItemRowToSection(sec1, "🔍", "图元探测", ResolveHotkey(hk, "CMD_DETECT", "XTC"), 
                 "图元探测 (XTC)\n穿透多重复杂嵌套图块，直接探测深层子图元属性与文字", 
-                () => SendCadCommand("XTC "));
-            AddItemRowToSection(sec1, "🔬", "图层对比", "LYC", 
+                () => SendCadCommand("_.XTC "));
+            AddItemRowToSection(sec1, "🔬", "图层对比", ResolveHotkey(hk, "CMD_LAYER_COMPARE", "LYC"), 
                 "图层对比 (LYC / LYCOMPARE)\n加载引用图纸，自动比对图层/线型/颜色，智能评分并一键合并", 
                 () => Commands.ShowLayerCompareDialog());
-            AddItemRowToSection(sec1, "📐", "智能对位", "XDB", 
+            AddItemRowToSection(sec1, "📐", "智能对位", ResolveHotkey(hk, "CMD_LAYER_WORKBENCH", "XDB"), 
                 "智能对位工作台 (XDB / LMW_WORKBENCH)\n双栏施工图图层智能对标看板：语义加权对齐、持久化CSV映射与块深度穿透合并", 
                 () => Commands.ShowLayerMappingWorkbenchCommand());
-            AddItemRowToSection(sec1, "👁️", "视口图层", "SK", 
+            AddItemRowToSection(sec1, "👁️", "视口图层", ResolveHotkey(hk, "CMD_VP_OVERRIDE", "SK"), 
                 "视口图层 (SK / SKYS)\n悬浮弹窗穿透拾取图层，快速修改当前视口的颜色与线型覆盖", 
                 () => ViewportLayerForm.ShowFloatingPalette());
-            AddItemRowToSection(sec1, "🪟", "视口移植", "XSK", 
+            AddItemRowToSection(sec1, "🪟", "视口移植", ResolveHotkey(hk, "CMD_VP_CLONE", "XSK"), 
                 "视口无损移植 (XSK / LMW_VPCLONE)\n跨外部DWG视口抽取引擎：无损克隆非矩形剪裁边界、DCS几何与视口覆盖", 
                 () => Commands.ShowViewportCloneCommand());
             RegisterSection(sec1);
 
             // 分类 2: 图块与文字工具 (默认展开，方便直观查看)
-            CategorySection sec2 = CreateCategorySection("图块与文字", 8, true);
+            CategorySection sec2 = CreateCategorySection("图块与文字", 10, exp2);
             AddItemRowToSection(sec2, "🎯", "文字吸选", "XTX", 
                 "智能文字选择 (XTX / XSW)\n吸管点选参考文字，按字高容差/字体样式/颜色随层极速筛选选中并置入夹点", 
-                () => SendCadCommand("XTX "));
+                () => SendCadCommand("_.XTX "));
             AddItemRowToSection(sec2, "🎛️", "文字看板", "XTXD", 
-                "文字过滤看板 (XTXD / XY_TEXTFILTER)\n深色交互看板：多条件组合过滤/随层穿透/仅隔离显示/批量改字高样式颜色", 
-                () => SendCadCommand("XTXD "));
+                "一体化文字过滤与换字体看板 (XTXD / XGZ / HZT)\n支持直接改图面已选文字，或按条件筛选：一键换字体(宋体/仿宋/SHX等)、改字高、改文字方向(角度/横竖排)、改颜色图层", 
+                () => SendCadCommand("_.XTXD "));
             AddItemRowToSection(sec2, "🅰️", "字体修复", "XZT", 
                 "字体修复工作台 (XZT / FONTFIX)\n自动体检当前图纸缺失字体，智能匹配替换最兼容字体，彻底消除 ????? 乱码并可固化至 acad.fmp", 
                 () => OpenFontFixWorkbench());
-            AddItemRowToSection(sec2, "✂️", "穿透删除", "KSC", 
+            AddItemRowToSection(sec2, "✂️", "穿透删除", ResolveHotkey(hk, "CMD_BLOCK_ERASE", "KSC"), 
                 "穿透删除 (KSC)\n免炸开直接点选或框选穿透删除块内图元，按 M 键自由切换【同名块全部联动】或【仅改当前(独占)】模式 (别名: XSC, BDE)", 
                 () => SendCadCommand("KSC "));
-            AddItemRowToSection(sec2, "🔤", "翻正反字", "FZW", 
+            AddItemRowToSection(sec2, "📑", "穿透复制", ResolveHotkey(hk, "CMD_BLOCK_COPY", "KFZ"), 
+                "穿透复制 (KFZ)\n穿透大块/Xref框选原位复制物体：右拉蓝框全包/左拉绿框交叉，遇到块中块自动保留为完整子块不炸碎 (别名: XKF, XKC, NCOPYBOX)", 
+                () => SendCadCommand("_.KFZ "));
+            AddItemRowToSection(sec2, "🎨", "块内样式", ResolveHotkey(hk, "CMD_BLOCK_STYLE", "KYS"), 
+                "块内改色与线型 (KYS / XKS / KYX)\n免炸开穿透单点或拉框修改块内线条颜色、线型与线型比例：支持联动同名块/独占克隆当前块(M)、吸管格式刷(S)、保护文字标注及步进撤销(U)", 
+                () => SendCadCommand("_.KYS "));
+            AddItemRowToSection(sec2, "🔤", "翻正反字", ResolveHotkey(hk, "CMD_FIX_TEXT", "FZW"), 
                 "翻正反字 (FZW / XFZ)\n智能穿透图块，大面积框选秒级原位翻正被镜像的反字，几何中心严格锁死，绝不位移 (支持属性字/块内普通字)", 
-                () => SendCadCommand("FZW "));
-            AddItemRowToSection(sec2, "✏️", "原位编块", "XKB", 
+                () => SendCadCommand("_.FZW "));
+            AddItemRowToSection(sec2, "✏️", "原位编块", ResolveHotkey(hk, "CMD_BLOCK_STRETCH", "XKB"), 
                 "原位编块 (XKB / XLS)\n免在位编辑/免炸开，直接外部框选块内线条静默S拉伸或M平移，像没成块一样无感修改", 
-                () => SendCadCommand("XKB "));
-            AddItemRowToSection(sec2, "🔤", "属性修改", "XSY", 
+                () => SendCadCommand("_.XSTRETCH "));
+            AddItemRowToSection(sec2, "🔤", "属性修改", ResolveHotkey(hk, "CMD_MOVE_TEXT", "XSY"), 
                 "属性修改 (XSY / MW / MY / XGA)\n穿透拾取图块属性文字，可视化调节字高(预设规格/微调/输入)、实时拖拽平移位置，全图同名块同名属性全部同步", 
-                () => SendCadCommand("XSY "));
-            AddItemRowToSection(sec2, "🧹", "图块归零", "XGL", 
+                () => SendCadCommand("_.XSY "));
+            AddItemRowToSection(sec2, "🧹", "图块归零", ResolveHotkey(hk, "CMD_BLOCK_ZERO", "XGL"), 
                 "图块归零 (XGL)\n穿透嵌套块，彻底清洗全图所有图块内部图元至0层，颜色线型归ByLayer", 
                 () => SendCadCommand("XGL "));
             RegisterSection(sec2);
 
             // 分类 3: 辅助工具 (默认折叠)
-            CategorySection sec3 = CreateCategorySection("辅助工具", 2, false);
+            CategorySection sec3 = CreateCategorySection("辅助工具", 4, exp3);
             AddItemRowToSection(sec3, "🔄", "视口重置", "SK0", 
                 "视口重置 (SK0)\n一键快速清除当前图纸布局视口内多余的图层颜色与线型覆盖", 
                 () => SendCadCommand("SK0 "));
             AddItemRowToSection(sec3, "🗑️", "深度清理", "XQL", 
                 "深度清理 (XQL)\n深度物理清理全图无用废弃图层、孤立图块、注册应用与无效字典", 
                 () => SendCadCommand("XQL "));
+            AddItemRowToSection(sec3, "🔍", "图纸对比", "XYDB",
+                "智能图纸深度对比 (XYDB / TDB)\n支持跨图/同图框选对比、两点配准、块与天正穿透对比、文字明细对照、一键聚簇生成零间隙云线与变更清单",
+                () => SendCadCommand("_.XYDB "));
+            AddItemRowToSection(sec3, "⏱️", "工时统计", "XYGS",
+                "防篡改隐形施工图工时追踪与看板 (XYGS / GS / WORKTIME / XYGS_SEAL)\n真实有效画图工时无感自动记录（空闲自动暂停并剔除挂机尾数），HMAC-SHA256签名隐形加密存于DWG内部字典，支持定稿永久封存停表及项目文件夹批量导出CSV/CAD表格",
+                () => SendCadCommand("_.XYGS "));
             RegisterSection(sec3);
 
             // 分类 4: 系统设置 (默认展开)
-            CategorySection sec4 = CreateCategorySection("系统设置", 4, true);
-            AddItemRowToSection(sec4, "⌨️", "输入切换", "XSR", 
+            CategorySection sec4 = CreateCategorySection("系统设置", 4, exp4);
+            AddItemRowToSection(sec4, "⌨️", "输入切换", ResolveHotkey(hk, "CMD_IME", "XSR"), 
                 "输入切换 (XSR)\n智能输入法自动切换：画图命令保持纯英文盲打，文字编辑自动切中文 (别名: XSRF, IME)", 
-                () => SendCadCommand("XSR "));
+                () => SendCadCommand("_.XSR "));
             AddItemRowToSection(sec4, "⚙️", "快捷设置", "XKJ", 
                 "快捷设置 (XKJ)\n自定义快捷键与别名管理配置窗口，修改即刻存盘热重载", 
                 () => Commands.ShowShortcutConfigDialog());
-            AddItemRowToSection(sec4, "🚀", "程序重载", "XCZ", 
+            AddItemRowToSection(sec4, "🚀", "程序重载", ResolveHotkey(hk, "CMD_RELOAD", "XCZ"), 
                 "程序重载 (XCZ)\n无需重启 AutoCAD，一秒级热重载最新核心代码与所有快捷键", 
                 () => SendCadCommand("XCZ "));
-            AddItemRowToSection(sec4, "🔄", "在线更新", "XGX", 
+            AddItemRowToSection(sec4, "🔄", "在线更新", ResolveHotkey(hk, "CMD_UPDATE", "XGX"), 
                 "在线更新 (XGX / UPDATE)\n智能检测云端最新版本并一键极速在线升级", 
                 () => UpdateService.CheckForUpdates(false));
             RegisterSection(sec4);
@@ -4900,7 +5185,7 @@ namespace XY_Deepening_Toolbox
             lblTitle.Font = new Font("SimSun", 9F, FontStyle.Regular);
             lblTitle.ForeColor = Color.FromArgb(235, 240, 245);
             lblTitle.Location = new Point(16, 4);
-            lblTitle.Size = new Size(86, 14);
+            lblTitle.Size = new Size(128, 14);
             lblTitle.UseCompatibleTextRendering = true;
             pnlH.Controls.Add(lblTitle);
 
@@ -4958,6 +5243,7 @@ namespace XY_Deepening_Toolbox
             int rowY = sec.ContentHeight;
             int rowH = 22; // 海龙经典紧凑行高 22px
             string displayText = string.Format("{0}<{1}>", title, hotkey.ToLower());
+            _measuredTexts.Add(displayText);
 
             Panel row = new Panel();
             row.Location = new Point(0, rowY);
@@ -4994,9 +5280,9 @@ namespace XY_Deepening_Toolbox
                 using (Font textFont = new Font("Microsoft YaHei", 9F, FontStyle.Regular))
                 {
                     Color textColor = isHover ? Color.White : Color.FromArgb(235, 240, 248);
-                    int textWidth = Math.Max(100, row.Width - 26);
+                    int textWidth = Math.Max(40, row.Width - 26);
                     TextRenderer.DrawText(g, displayText, textFont, new Rectangle(24, 0, textWidth, row.Height), textColor,
-                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
                 }
             };
 
@@ -5022,14 +5308,43 @@ namespace XY_Deepening_Toolbox
             pnlBody.Controls.Add(sec.HeaderPanel);
             pnlBody.Controls.Add(sec.ContentPanel);
             _sections.Add(sec);
+            // 始终保证「系统设置」栏处于最后一栏
+            if (_sections.Count > 1 && !string.Equals(sec.Title, "系统设置", StringComparison.Ordinal))
+            {
+                List<CategorySection> sysList = _sections.FindAll(s => string.Equals(s.Title, "系统设置", StringComparison.Ordinal));
+                if (sysList.Count > 0)
+                {
+                    _sections.RemoveAll(s => string.Equals(s.Title, "系统设置", StringComparison.Ordinal));
+                    _sections.AddRange(sysList);
+                }
+            }
+            if (this.IsHandleCreated && Commands.PaletteSetInstance != null)
+            {
+                try { this.BeginInvoke(new Action(() => EnsureIdealInitialWidthOnPalette())); } catch { }
+            }
         }
 
         private void RelayoutSections()
         {
+            if (pnlBody == null) return;
             pnlBody.SuspendLayout();
-            int currentY = 4;
-            int availWidth = pnlBody.ClientSize.Width - 4;
-            if (availWidth < 60) availWidth = 100;
+
+            int totalH = 4;
+            foreach (CategorySection sec in _sections)
+            {
+                totalH += sec.HeaderPanel.Height;
+                if (sec.IsExpanded) totalH += sec.ContentHeight + 2;
+            }
+            _totalContentHeight = totalH;
+
+            int maxScroll = Math.Max(0, _totalContentHeight - pnlBody.ClientSize.Height);
+            if (_scrollY > maxScroll) _scrollY = maxScroll;
+            if (_scrollY < 0) _scrollY = 0;
+
+            int currentY = 4 - _scrollY;
+            int rightReserve = (maxScroll > 4) ? 5 : 4;
+            int availWidth = pnlBody.ClientSize.Width - rightReserve;
+            if (availWidth < 60) availWidth = 120;
 
             foreach (CategorySection sec in _sections)
             {
@@ -5055,19 +5370,32 @@ namespace XY_Deepening_Toolbox
             }
 
             pnlBody.ResumeLayout();
+            pnlBody.Invalidate();
+        }
+
+        private void EnsureIdealInitialWidthOnPalette()
+        {
+            if (Commands.PaletteSetInstance == null) return;
+            int idealW = GetOptimalPaletteWidth();
+            int curW = Commands.PaletteSetInstance.Size.Width;
+            // 若当前宽度偏窄(遮挡文字)或明显偏宽(旧白滚动条遗留过多留白)，自动矫正为恰到好处的紧凑宽度
+            if (curW < idealW - 6 || curW > idealW + 24)
+            {
+                Commands.EnforceDockedPaletteWidth(Commands.PaletteSetInstance, idealW);
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (_wheelFilter == null)
+            {
+                _wheelFilter = new WheelScrollFilter(this);
+                try { System.Windows.Forms.Application.AddMessageFilter(_wheelFilter); } catch { }
+            }
             try
             {
-                this.BeginInvoke(new Action(() => {
-                    if (Commands.PaletteSetInstance != null)
-                    {
-                        Commands.EnforceDockedPaletteWidth(Commands.PaletteSetInstance, 108);
-                    }
-                }));
+                this.BeginInvoke(new Action(() => EnsureIdealInitialWidthOnPalette()));
             }
             catch { }
         }
@@ -5079,12 +5407,20 @@ namespace XY_Deepening_Toolbox
             {
                 try
                 {
-                    this.BeginInvoke(new Action(() => {
-                        Commands.EnforceDockedPaletteWidth(Commands.PaletteSetInstance, 108);
-                    }));
+                    this.BeginInvoke(new Action(() => EnsureIdealInitialWidthOnPalette()));
                 }
                 catch { }
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _wheelFilter != null)
+            {
+                try { System.Windows.Forms.Application.RemoveMessageFilter(_wheelFilter); } catch { }
+                _wheelFilter = null;
+            }
+            base.Dispose(disposing);
         }
 
         private void SendCadCommand(string cmd)
@@ -5128,6 +5464,7 @@ namespace XY_Deepening_Toolbox
             InitPosition();
 
             _control = new ToolboxControl();
+            this.Width = _control.GetOptimalPaletteWidth();
             _control.Dock = DockStyle.Fill;
             this.Controls.Add(_control);
 

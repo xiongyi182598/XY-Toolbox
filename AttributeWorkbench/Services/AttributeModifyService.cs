@@ -868,19 +868,24 @@ namespace AttributeWorkbench.Services
                 movingTags.Add(target.Tag);
             }
 
-            Matrix3d dispMat = Matrix3d.Displacement(wcsDisp);
-
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
                 BlockReference currentBlk = tr.GetObject(target.ParentBlockId, OpenMode.ForRead) as BlockReference;
                 if (currentBlk == null) return 0;
 
-                // ── 1. 修改当前选中的图块实例（绝对精确的纯矢量平移，杜绝字符估算误差）
+                // ── 1. 修改当前选中的图块实例（纯矢量精确平移）并提取其移动后的真实 WCS 视觉中心 (Visual Center)
+                Dictionary<string, Point3d> newWcsCenterMap = new Dictionary<string, Point3d>(StringComparer.OrdinalIgnoreCase);
+
                 foreach (ObjectId attId in currentBlk.AttributeCollection)
                 {
                     AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
                     if (att != null && movingTags.Contains(att.Tag))
                     {
+                        Point3d oldAnchor;
+                        Vector3d anchorToCenter;
+                        GetTextVisualCenterAndOffset(att, db, out oldAnchor, out anchorToCenter);
+                        newWcsCenterMap[att.Tag] = oldAnchor + anchorToCenter + wcsDisp;
+
                         att.UpgradeOpen();
                         try { att.LockPositionInBlock = false; } catch { }
                         TranslateText(att, wcsDisp);
@@ -911,11 +916,15 @@ namespace AttributeWorkbench.Services
                     return syncCount;
                 }
 
-                // ── 2. 将世界坐标系位移 wcsDisp 逆变换至母块局部坐标空间 (OCS / Block Definition Space)
-                // 彻底解决不同比例、旋转、镜像下的文字漂移问题（基于严密数学矩阵变换，彻底告别字符长度估算误差）
+                // ── 2. 将选定图块移动后的 WCS 视觉中心点逆变换至母块局部坐标空间 (Block Definition Space)
+                // 通过几何视觉中心而非单点锚点映射，彻底解决镜像块/旋转块在 MIRRTEXT=0 下因对齐基点不对称导致的偏移误差
                 Matrix3d invTargetMat = Matrix3d.Identity;
                 try { invTargetMat = currentBlk.BlockTransform.Inverse(); } catch { }
-                Vector3d localDisp = wcsDisp.TransformBy(invTargetMat);
+                Dictionary<string, Point3d> localCenterMap = new Dictionary<string, Point3d>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, Point3d> kvp in newWcsCenterMap)
+                {
+                    localCenterMap[kvp.Key] = kvp.Value.TransformBy(invTargetMat);
+                }
 
                 // ── 3. 更新母块定义 (BlockTableRecord) 中的 AttributeDefinition 坐标
                 BlockTableRecord btr = tr.GetObject(target.BlockTableRecordId, OpenMode.ForWrite) as BlockTableRecord;
@@ -924,16 +933,20 @@ namespace AttributeWorkbench.Services
                     foreach (ObjectId entId in btr)
                     {
                         AttributeDefinition attDef = tr.GetObject(entId, OpenMode.ForRead) as AttributeDefinition;
-                        if (attDef != null && movingTags.Contains(attDef.Tag))
+                        if (attDef != null && localCenterMap.ContainsKey(attDef.Tag))
                         {
+                            Point3d locCenter = localCenterMap[attDef.Tag];
+                            Point3d dummyAnchor;
+                            Vector3d defOffset;
+                            GetTextVisualCenterAndOffset(attDef, db, out dummyAnchor, out defOffset);
                             attDef.UpgradeOpen();
-                            TranslateText(attDef, localDisp);
+                            SetTextLocation(attDef, locCenter - defOffset);
                             attDef.RecordGraphicsModified(true);
                         }
                     }
                 }
 
-                // ── 4. 全图所有同名块正向投影同步平移 (基于母块局部空间位移投影，严格保持几何相对关系与门编号指哪到哪)
+                // ── 4. 全图所有同名块正向投影重对齐 (基于局部视觉中心映射，严格统一所有镜像/旋转实例的对称视觉位置)
                 foreach (ObjectId refId in target.AllBlockReferenceIds)
                 {
                     if (refId == target.ParentBlockId) continue; // 当前块已在第一步更新
@@ -943,18 +956,37 @@ namespace AttributeWorkbench.Services
                     BlockReference bRef = tr.GetObject(refId, OpenMode.ForRead) as BlockReference;
                     if (bRef == null) continue;
 
-                    // 计算此图块实例在 WCS 下的实际位移向量
-                    Vector3d instDisp = localDisp.TransformBy(bRef.BlockTransform);
-
                     bool touched = false;
                     foreach (ObjectId attId in bRef.AttributeCollection)
                     {
                         AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
-                        if (att != null && movingTags.Contains(att.Tag))
+                        if (att != null && localCenterMap.ContainsKey(att.Tag))
                         {
+                            Point3d targetWcsCenter = localCenterMap[att.Tag].TransformBy(bRef.BlockTransform);
+
+                            Point3d oldInstAnchor;
+                            Vector3d instOffset;
+                            GetTextVisualCenterAndOffset(att, db, out oldInstAnchor, out instOffset);
+
                             att.UpgradeOpen();
                             try { att.LockPositionInBlock = false; } catch { }
-                            TranslateText(att, instDisp);
+
+                            // 确保正向投影后文字保持人眼易读角度（如 180° 倒立时自动翻正并同步旋转偏移向量）
+                            if (att.Normal.Z > 0.9)
+                            {
+                                double oldRot = att.Rotation;
+                                double newRot = NormalizeAngleReadable(oldRot);
+                                double rotDelta = newRot - oldRot;
+                                while (rotDelta > Math.PI) rotDelta -= Math.PI * 2.0;
+                                while (rotDelta < -Math.PI) rotDelta += Math.PI * 2.0;
+                                if (Math.Abs(rotDelta) > 0.001)
+                                {
+                                    att.Rotation = newRot;
+                                    instOffset = instOffset.RotateBy(rotDelta, Vector3d.ZAxis);
+                                }
+                            }
+
+                            SetTextLocation(att, targetWcsCenter - instOffset);
                             att.RecordGraphicsModified(true);
                             touched = true;
                         }
@@ -1068,9 +1100,66 @@ namespace AttributeWorkbench.Services
         }
 
         /// <summary>
+        /// 获取文字在世界坐标系下的基准锚点及“锚点 -> 真实视觉中心”偏移向量
+        /// 优先直接读取 AutoCAD 真实包围盒 GeometricExtents（零字符宽度估算误差），空字/定义回退字符估算
+        /// </summary>
+        private static void GetTextVisualCenterAndOffset(DBText txt, Database db, out Point3d anchor, out Vector3d anchorToCenter)
+        {
+            anchor = GetTextAnchor(txt);
+            anchorToCenter = new Vector3d(0, 0, 0);
+            if (txt == null) return;
+
+            bool gotExtents = false;
+            try
+            {
+                if (!txt.IsErased && !string.IsNullOrEmpty(txt.TextString))
+                {
+                    Extents3d ext = txt.GeometricExtents;
+                    double dx = ext.MaxPoint.X - ext.MinPoint.X;
+                    double dy = ext.MaxPoint.Y - ext.MinPoint.Y;
+                    if (dx >= 0 && dy >= 0 && (dx > 1e-4 || dy > 1e-4))
+                    {
+                        Point3d extCenter = new Point3d(
+                            (ext.MinPoint.X + ext.MaxPoint.X) * 0.5,
+                            (ext.MinPoint.Y + ext.MaxPoint.Y) * 0.5,
+                            anchor.Z);
+                        anchorToCenter = extCenter - anchor;
+                        gotExtents = true;
+                    }
+                }
+            }
+            catch { }
+
+            if (!gotExtents)
+            {
+                double h = txt.Height > 0.001 ? txt.Height : 200.0;
+                double wf = txt.WidthFactor > 0.01 ? txt.WidthFactor : 0.7;
+                string content = !string.IsNullOrEmpty(txt.TextString) ? txt.TextString : "0000";
+                AttributeDefinition attDef = txt as AttributeDefinition;
+                if (string.IsNullOrEmpty(txt.TextString) && attDef != null && !string.IsNullOrEmpty(attDef.Tag))
+                {
+                    content = attDef.Tag;
+                }
+                double len = EstimateTextLength(content, h, wf);
+                Vector3d dir = new Vector3d(Math.Cos(txt.Rotation), Math.Sin(txt.Rotation), 0);
+                Vector3d up = new Vector3d(-Math.Sin(txt.Rotation), Math.Cos(txt.Rotation), 0);
+                if (!txt.Normal.IsEqualTo(Vector3d.ZAxis, new Tolerance(1e-6, 1e-6)))
+                {
+                    try
+                    {
+                        Matrix3d ocsToWcs = Matrix3d.PlaneToWorld(txt.Normal);
+                        dir = dir.TransformBy(ocsToWcs).GetNormal();
+                        up = up.TransformBy(ocsToWcs).GetNormal();
+                    }
+                    catch { }
+                }
+                anchorToCenter = GetOffsetFromAnchorToCenter(txt.Justify, len, h, dir, up);
+            }
+        }
+
+        /// <summary>
         /// 安全设置文字绝对锚点坐标
-        /// 严格遵循 AutoCAD 规范：BaseLeft 仅写入 Position，非 BaseLeft 写入 AlignmentPoint 并重算对齐
-        /// 绝不触发 AutoCAD 对 BaseLeft 文字访问 AlignmentPoint 抛出的 eNotApplicable 异常
+        /// 严格遵循 AutoCAD 规范：BaseLeft 仅写入 Position，非 BaseLeft 同步更新 AlignmentPoint 并重算对齐
         /// </summary>
         public static void SetTextLocation(DBText txt, Point3d anchorPt)
         {
@@ -1083,6 +1172,9 @@ namespace AttributeWorkbench.Services
             {
                 try
                 {
+                    Point3d oldAnchor = GetTextAnchor(txt);
+                    Vector3d delta = anchorPt - oldAnchor;
+                    txt.Position = txt.Position + delta;
                     txt.AlignmentPoint = anchorPt;
                     Database db = txt.Database;
                     if (db == null)
@@ -1129,7 +1221,11 @@ namespace AttributeWorkbench.Services
             {
                 try
                 {
-                    return txt.AlignmentPoint;
+                    Point3d al = txt.AlignmentPoint;
+                    if (al != Point3d.Origin || txt.Position == Point3d.Origin)
+                    {
+                        return al;
+                    }
                 }
                 catch { }
             }

@@ -216,6 +216,9 @@ namespace TextFilterWorkbench.Services
                 candidateIds = list;
             }
 
+            HashSet<ObjectId> matchedSet = new HashSet<ObjectId>();
+            HashSet<ObjectId> visitedBtrIds = new HashSet<ObjectId>();
+
             foreach (ObjectId id in candidateIds)
             {
                 if (id.IsNull || !id.IsValid || id.IsErased) continue;
@@ -235,7 +238,7 @@ namespace TextFilterWorkbench.Services
                 if (isText && criteria.IncludeDBText)
                 {
                     DBText txt = tr.GetObject(id, OpenMode.ForRead) as DBText;
-                    if (txt != null && MatchDBText(txt, criteria, tr, layerColorCache, contentRegex))
+                    if (txt != null && MatchDBText(txt, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(id))
                     {
                         matched.Add(id);
                     }
@@ -243,7 +246,7 @@ namespace TextFilterWorkbench.Services
                 else if (isMText && criteria.IncludeMText)
                 {
                     MText mtxt = tr.GetObject(id, OpenMode.ForRead) as MText;
-                    if (mtxt != null && MatchMText(mtxt, criteria, tr, layerColorCache, contentRegex))
+                    if (mtxt != null && MatchMText(mtxt, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(id))
                     {
                         matched.Add(id);
                     }
@@ -251,25 +254,32 @@ namespace TextFilterWorkbench.Services
                 else if (isAttRef && criteria.IncludeAttribute)
                 {
                     AttributeReference att = tr.GetObject(id, OpenMode.ForRead) as AttributeReference;
-                    if (att != null && MatchAttribute(att, criteria, tr, layerColorCache, contentRegex))
+                    if (att != null && MatchAttribute(att, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(id))
                     {
                         matched.Add(id);
                     }
                 }
-                else if (isInsert && criteria.IncludeAttribute)
+                else if (isInsert && (criteria.IncludeAttribute || criteria.IncludeNestedBlockText))
                 {
-                    // 检查块参照内部的属性定义
                     BlockReference blk = tr.GetObject(id, OpenMode.ForRead) as BlockReference;
-                    if (blk != null && blk.AttributeCollection != null && blk.AttributeCollection.Count > 0)
+                    if (blk != null)
                     {
-                        foreach (ObjectId attId in blk.AttributeCollection)
+                        if (criteria.IncludeAttribute && blk.AttributeCollection != null && blk.AttributeCollection.Count > 0)
                         {
-                            if (attId.IsNull || !attId.IsValid || attId.IsErased) continue;
-                            AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
-                            if (att != null && MatchAttribute(att, criteria, tr, layerColorCache, contentRegex))
+                            foreach (ObjectId attId in blk.AttributeCollection)
                             {
-                                matched.Add(attId);
+                                if (attId.IsNull || !attId.IsValid || attId.IsErased) continue;
+                                AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                                if (att != null && MatchAttribute(att, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(attId))
+                                {
+                                    matched.Add(attId);
+                                }
                             }
+                        }
+
+                        if (criteria.IncludeNestedBlockText)
+                        {
+                            CollectNestedBlockTexts(blk.BlockTableRecord, criteria, tr, layerColorCache, contentRegex, visitedBtrIds, matchedSet, matched, 0);
                         }
                     }
                 }
@@ -278,15 +288,60 @@ namespace TextFilterWorkbench.Services
             return matched;
         }
 
+        private static void CollectNestedBlockTexts(
+            ObjectId btrId,
+            TextFilterCriteria criteria,
+            Transaction tr,
+            Dictionary<ObjectId, short> layerColorCache,
+            Regex contentRegex,
+            HashSet<ObjectId> visitedBtrIds,
+            HashSet<ObjectId> matchedSet,
+            List<ObjectId> matched,
+            int depth)
+        {
+            if (btrId.IsNull || depth > 6 || !visitedBtrIds.Add(btrId)) return;
+            BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+            if (btr == null || btr.IsErased || btr.IsFromExternalReference || btr.IsFromOverlayReference || btr.IsDependent) return;
+
+            foreach (ObjectId cid in btr)
+            {
+                if (cid.IsNull || !cid.IsValid || cid.IsErased) continue;
+                string dxfName = cid.ObjectClass.DxfName.ToUpper();
+                if (dxfName == "TEXT" && criteria.IncludeDBText)
+                {
+                    DBText txt = tr.GetObject(cid, OpenMode.ForRead) as DBText;
+                    if (txt != null && MatchDBText(txt, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(cid))
+                    {
+                        matched.Add(cid);
+                    }
+                }
+                else if (dxfName == "MTEXT" && criteria.IncludeMText)
+                {
+                    MText mtxt = tr.GetObject(cid, OpenMode.ForRead) as MText;
+                    if (mtxt != null && MatchMText(mtxt, criteria, tr, layerColorCache, contentRegex) && matchedSet.Add(cid))
+                    {
+                        matched.Add(cid);
+                    }
+                }
+                else if (dxfName == "INSERT")
+                {
+                    BlockReference subBlk = tr.GetObject(cid, OpenMode.ForRead) as BlockReference;
+                    if (subBlk != null)
+                    {
+                        CollectNestedBlockTexts(subBlk.BlockTableRecord, criteria, tr, layerColorCache, contentRegex, visitedBtrIds, matchedSet, matched, depth + 1);
+                    }
+                }
+            }
+        }
+
         #region 实体匹配判定
 
         private static bool MatchDBText(DBText txt, TextFilterCriteria criteria, Transaction tr, Dictionary<ObjectId, short> layerColorCache, Regex contentRegex)
         {
             // 1. 图层匹配
-            if (criteria.FilterByLayer && !string.IsNullOrEmpty(criteria.LayerName))
+            if (criteria.FilterByLayer && !MatchLayer(txt.Layer, criteria))
             {
-                if (!string.Equals(txt.Layer, criteria.LayerName, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                return false;
             }
 
             // 2. 字高匹配
@@ -323,10 +378,9 @@ namespace TextFilterWorkbench.Services
         private static bool MatchMText(MText mtxt, TextFilterCriteria criteria, Transaction tr, Dictionary<ObjectId, short> layerColorCache, Regex contentRegex)
         {
             // 1. 图层匹配
-            if (criteria.FilterByLayer && !string.IsNullOrEmpty(criteria.LayerName))
+            if (criteria.FilterByLayer && !MatchLayer(mtxt.Layer, criteria))
             {
-                if (!string.Equals(mtxt.Layer, criteria.LayerName, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                return false;
             }
 
             // 2. 字高匹配 (MText 的基准字高 TextHeight)
@@ -363,10 +417,9 @@ namespace TextFilterWorkbench.Services
 
         private static bool MatchAttribute(AttributeReference att, TextFilterCriteria criteria, Transaction tr, Dictionary<ObjectId, short> layerColorCache, Regex contentRegex)
         {
-            if (criteria.FilterByLayer && !string.IsNullOrEmpty(criteria.LayerName))
+            if (criteria.FilterByLayer && !MatchLayer(att.Layer, criteria))
             {
-                if (!string.Equals(att.Layer, criteria.LayerName, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                return false;
             }
 
             if (criteria.FilterByHeight)
@@ -422,6 +475,26 @@ namespace TextFilterWorkbench.Services
             }
         }
 
+        private static bool MatchLayer(string entityLayer, TextFilterCriteria criteria)
+        {
+            bool hasSingle = !string.IsNullOrEmpty(criteria.LayerName);
+            bool hasExtra = criteria.AdditionalLayerNames != null && criteria.AdditionalLayerNames.Count > 0;
+            if (!hasSingle && !hasExtra) return true;
+
+            if (hasSingle && string.Equals(entityLayer, criteria.LayerName, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (hasExtra)
+            {
+                foreach (string lyr in criteria.AdditionalLayerNames)
+                {
+                    if (!string.IsNullOrEmpty(lyr) && string.Equals(entityLayer, lyr, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private static bool MatchColor(Color entColor, ObjectId layerId, TextFilterCriteria criteria, Transaction tr, Dictionary<ObjectId, short> layerColorCache)
         {
             short directColorIndex = (short)entColor.ColorIndex;
@@ -438,22 +511,34 @@ namespace TextFilterWorkbench.Services
                     }
                 }
 
-                // 如果目标过滤是具体颜色 (1-255)
-                if (criteria.ColorIndex != 256)
+                if (MatchSingleColorTarget(entColor, effectiveIndex, criteria.ColorIndex)) return true;
+                if (criteria.AdditionalColorIndices != null)
                 {
-                    return effectiveIndex == criteria.ColorIndex;
+                    foreach (short extraCol in criteria.AdditionalColorIndices)
+                    {
+                        if (MatchSingleColorTarget(entColor, effectiveIndex, extraCol)) return true;
+                    }
                 }
-                else
-                {
-                    // 目标也是 ByLayer
-                    return entColor.IsByLayer;
-                }
+                return false;
             }
             else
             {
-                // 仅比对直接实体颜色
-                return directColorIndex == criteria.ColorIndex;
+                if (directColorIndex == criteria.ColorIndex) return true;
+                if (criteria.AdditionalColorIndices != null)
+                {
+                    foreach (short extraCol in criteria.AdditionalColorIndices)
+                    {
+                        if (directColorIndex == extraCol) return true;
+                    }
+                }
+                return false;
             }
+        }
+
+        private static bool MatchSingleColorTarget(Color entColor, short effectiveIndex, short targetColorIndex)
+        {
+            if (targetColorIndex != 256) return effectiveIndex == targetColorIndex;
+            return entColor.IsByLayer;
         }
 
         private static bool MatchStyleAndFont(ObjectId styleId, TextFilterCriteria criteria, Transaction tr)
@@ -463,10 +548,23 @@ namespace TextFilterWorkbench.Services
             TextStyleTableRecord tstr = tr.GetObject(styleId, OpenMode.ForRead) as TextStyleTableRecord;
             if (tstr == null) return false;
 
-            if (criteria.FilterByStyle && !string.IsNullOrEmpty(criteria.TextStyleName))
+            bool hasSingleStyle = !string.IsNullOrEmpty(criteria.TextStyleName);
+            bool hasExtraStyles = criteria.AdditionalStyleNames != null && criteria.AdditionalStyleNames.Count > 0;
+            if (criteria.FilterByStyle && (hasSingleStyle || hasExtraStyles))
             {
-                if (!string.Equals(tstr.Name, criteria.TextStyleName, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                bool styleHit = hasSingleStyle && string.Equals(tstr.Name, criteria.TextStyleName, StringComparison.OrdinalIgnoreCase);
+                if (!styleHit && hasExtraStyles)
+                {
+                    foreach (string s in criteria.AdditionalStyleNames)
+                    {
+                        if (!string.IsNullOrEmpty(s) && string.Equals(tstr.Name, s, StringComparison.OrdinalIgnoreCase))
+                        {
+                            styleHit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!styleHit) return false;
             }
 
             if (criteria.FilterByFont && !string.IsNullOrEmpty(criteria.FontName))

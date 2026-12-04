@@ -12,7 +12,7 @@ Wall【墙体】,UDG-A-土建墙柱,True,,Continuous
 WALL,UDG-A-土建墙柱,True,#FF00FF,Continuous
 FF-FURN【成品家具】,UDG-P-活动家具,True,#005F7F,DASH
 FF-FURN,UDG-P-活动家具,True,,Continuous
-FF-FIXT【洁具】,UDG-P-洁具及配件,True,,Continuous
+FF-FIXT【洁具】,UDG-P-洁具及配件,True,#FF0000,Continuous
 FF-FIXT,UDG-P-洁具及配件,True,,Continuous
 WALL_MIDWAY,UDG-A-土建墙柱,True,,Continuous
 FC_TEMP,UDG-F-地坪铺装,False,,Continuous
@@ -133,7 +133,7 @@ XOBA-E1000$0$A-fanghuoboli,XOBA-E1000$0$A-fanghuoboli,True,#FF0000,Continuous
 A-DIM_符号,A-DIM_符号,True,#00FF00,Continuous
 A-修定云线,A-修定云线,True,#FF0000,Continuous
 A-DIM,A-DIM,True,#00FF00,Continuous
-A-DoorWin,UDG-DoorWin,True,#990000,Continuous
+A-DoorWin,UDG-DoorWin,False,#990000,Continuous
 3T_BAR,3T_BAR,True,#FFFFFF,Continuous
 A-GLASS,A-GLASS,True,#FFFF00,Continuous
 A-WALL,A-WALL,True,#FFFFFF,Continuous
@@ -253,3 +253,8 @@ UDG-DoorWin,UDG-DoorWin,True,#990000,Continuous
 UDG-阳台反坎,UDG-阳台反坎,True,#990000,Continuous
 UDG-排水沟,UDG-排水沟,True,#5B5B5B,Continuous
 UDG-平面饰线,UDG-平面饰线,True,#5B5B5B,DASH
+DIM_MODI,DIM_MODI,True,#FF00FF,Continuous
+UDG-卫生间隔断,UDG-卫生间隔断,True,#FF7F00,Continuous
+WIRE-动力,WIRE-动力,True,#FFFF00,Continuous
+X03EPL0100-一层设备布置平面图$0$E-EPU-DIMS,X03EPL0100-一层设备布置平面图$0$E-EPU-DIMS,True,#FFFFFF,Continuous
+X03EPL0100-一层设备布置平面图$0$EPL-供电设备辅助,X03EPL0100-一层设备布置平面图$0$EPL-供电设备辅助,True,#00FF00,Continuous

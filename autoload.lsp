@@ -1578,6 +1578,7 @@
 (defun c:REKEY ( / cfg _mq _m _b0 _my _tc _p)
 
   (apply_all_toolbox_shortcuts)
+  (if xy:load-shortcuts-lsp (xy:load-shortcuts-lsp))
 
   (setq cfg (read_shortcuts_config))
 
@@ -1687,19 +1688,25 @@
 
 
 ;; ========================================================
-;; ????????????? (shortcuts.lsp)
+;; 自动加载自定义快捷键映射表 (shortcuts.lsp) —— 修复原版误用 (let ...) 导致失效的 BUG
 ;; ========================================================
-(if (findfile "shortcuts.lsp")
-  (load (findfile "shortcuts.lsp"))
-    (let ((sc (findfile "shortcuts.lsp")))
-    (if (null sc)
-      (setq sc (findfile (strcat (xy:get-toolbox-dir) "/shortcuts.lsp")))
-    )
-    (if (and sc (findfile sc))
+(defun xy:load-shortcuts-lsp ( / dir sc )
+  (setq dir (xy:get-toolbox-dir))
+  (if (and dir (/= dir ""))
+    (setq sc (findfile (strcat dir "/shortcuts.lsp")))
+  )
+  (if (null sc)
+    (setq sc (findfile "shortcuts.lsp"))
+  )
+  (if (and sc (findfile sc))
+    (progn
       (load sc)
+      T
     )
+    nil
   )
 )
+(xy:load-shortcuts-lsp)
 (princ)
 
 ;; ========================================================
@@ -1803,6 +1810,9 @@
       (defun c:BDE () (c:KSC))
       (if apply_all_toolbox_shortcuts
         (apply_all_toolbox_shortcuts)
+      )
+      (if xy:load-shortcuts-lsp
+        (xy:load-shortcuts-lsp)
       )
       ;; 重置版本号，强制触发 netload 加载最新 DLL
       (setq *CURRENT-LOADED-VER* 0)
@@ -1939,4 +1949,52 @@
 (defun c:xycloud () (c:XYYX))
 (defun c:XYYX_CFG () (vl-cmdf "_.XYYX_CFG") (princ))
 (defun c:xyyx_cfg () (c:XYYX_CFG))
+
+;; --- Smart Drawing Compare Workbench (XYDB / TDB / XYCMP / XYDB_CLEAR) ---
+(defun c:XYDB () (vl-cmdf "_.XYDB") (princ))
+(defun c:xydb () (c:XYDB))
+(defun c:TDB () (c:XYDB))
+(defun c:tdb () (c:XYDB))
+(defun c:XYCMP () (c:XYDB))
+(defun c:xycmp () (c:XYDB))
+(defun c:XYDB_CLEAR () (vl-cmdf "_.XYDB_CLEAR") (princ))
+(defun c:xydb_clear () (c:XYDB_CLEAR))
+
+;; --- Nested Block Box Copy In-Place (KFZ / XKF / XKC / NCOPYBOX) ---
+(defun c:KFZ () (vl-cmdf "_.KFZ") (princ))
+(defun c:kfz () (c:KFZ))
+(defun c:XKF () (vl-cmdf "_.KFZ") (princ))
+(defun c:xkf () (c:KFZ))
+(defun c:XKC () (vl-cmdf "_.KFZ") (princ))
+(defun c:xkc () (c:KFZ))
+(defun c:NCOPYBOX () (vl-cmdf "_.KFZ") (princ))
+(defun c:ncopybox () (c:KFZ))
+
+;; --- Invisible Tamper-Resistant Drawing Work-Time Tracking (XYGS / GS / WORKTIME / XYGS_SEAL) ---
+(defun c:XYGS () (vl-cmdf "_.XYGS") (princ))
+(defun c:xygs () (c:XYGS))
+(defun c:GS () (vl-cmdf "_.GS") (princ))
+(defun c:gs () (c:GS))
+(defun c:WORKTIME () (vl-cmdf "_.WORKTIME") (princ))
+(defun c:worktime () (c:WORKTIME))
+(defun c:XYGS_SEAL () (vl-cmdf "_.XYGS_SEAL") (princ))
+(defun c:xygs_seal () (c:XYGS_SEAL))
+
+;; --- Nested Block Color & Linetype Modifier (KYS / XKS / KYX / XY_BLOCKSTYLE) ---
+(defun c:KYS () (vl-cmdf "_.KYS") (princ))
+(defun c:kys () (c:KYS))
+(defun c:XKS () (vl-cmdf "_.KYS") (princ))
+(defun c:xks () (c:KYS))
+(defun c:KYX () (vl-cmdf "_.KYS") (princ))
+(defun c:kyx () (c:KYS))
+(defun c:XY_BLOCKSTYLE () (vl-cmdf "_.KYS") (princ))
+(defun c:xy_blockstyle () (c:KYS))
+
+;; --- Quick Change Selected Text Font (XGZ / HZT / XY_CHANGEFONT) ---
+(defun c:XGZ () (vl-cmdf "_.XGZ") (princ))
+(defun c:xgz () (c:XGZ))
+(defun c:HZT () (vl-cmdf "_.XGZ") (princ))
+(defun c:hzt () (c:XGZ))
+(defun c:XY_CHANGEFONT () (vl-cmdf "_.XGZ") (princ))
+(defun c:xy_changefont () (c:XGZ))
 (princ)

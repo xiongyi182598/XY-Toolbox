@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace TextFilterWorkbench.Models
 {
@@ -35,6 +36,7 @@ namespace TextFilterWorkbench.Models
         public bool IncludeDBText { get; set; }
         public bool IncludeMText { get; set; }
         public bool IncludeAttribute { get; set; }
+        public bool IncludeNestedBlockText { get; set; }
 
         // 字高筛选
         public bool FilterByHeight { get; set; }
@@ -46,6 +48,7 @@ namespace TextFilterWorkbench.Models
         // 文字样式与字体筛选
         public bool FilterByStyle { get; set; }
         public string TextStyleName { get; set; }
+        public List<string> AdditionalStyleNames { get; set; }
 
         public bool FilterByFont { get; set; }
         public string FontName { get; set; }
@@ -53,11 +56,13 @@ namespace TextFilterWorkbench.Models
         // 颜色筛选
         public bool FilterByColor { get; set; }
         public short ColorIndex { get; set; } // 1~255 ACI, 256: ByLayer
+        public List<short> AdditionalColorIndices { get; set; }
         public bool ResolveByLayerEffectiveColor { get; set; } // 是否穿透解析图层随层颜色
 
         // 图层筛选
         public bool FilterByLayer { get; set; }
         public string LayerName { get; set; }
+        public List<string> AdditionalLayerNames { get; set; }
 
         // 内容筛选
         public bool FilterByContent { get; set; }
@@ -73,6 +78,7 @@ namespace TextFilterWorkbench.Models
             IncludeDBText = true;
             IncludeMText = true;
             IncludeAttribute = true;
+            IncludeNestedBlockText = true;
 
             FilterByHeight = false;
             HeightOperator = HeightCompareOperator.Equal;
@@ -82,16 +88,19 @@ namespace TextFilterWorkbench.Models
 
             FilterByStyle = false;
             TextStyleName = string.Empty;
+            AdditionalStyleNames = new List<string>();
 
             FilterByFont = false;
             FontName = string.Empty;
 
             FilterByColor = false;
             ColorIndex = 256; // 默认随层
+            AdditionalColorIndices = new List<short>();
             ResolveByLayerEffectiveColor = true;
 
             FilterByLayer = false;
             LayerName = string.Empty;
+            AdditionalLayerNames = new List<string>();
 
             FilterByContent = false;
             ContentPattern = string.Empty;
@@ -108,6 +117,7 @@ namespace TextFilterWorkbench.Models
                 IncludeDBText = this.IncludeDBText,
                 IncludeMText = this.IncludeMText,
                 IncludeAttribute = this.IncludeAttribute,
+                IncludeNestedBlockText = this.IncludeNestedBlockText,
                 FilterByHeight = this.FilterByHeight,
                 HeightOperator = this.HeightOperator,
                 HeightValue = this.HeightValue,
@@ -115,13 +125,16 @@ namespace TextFilterWorkbench.Models
                 HeightTolerance = this.HeightTolerance,
                 FilterByStyle = this.FilterByStyle,
                 TextStyleName = this.TextStyleName,
+                AdditionalStyleNames = this.AdditionalStyleNames != null ? new List<string>(this.AdditionalStyleNames) : new List<string>(),
                 FilterByFont = this.FilterByFont,
                 FontName = this.FontName,
                 FilterByColor = this.FilterByColor,
                 ColorIndex = this.ColorIndex,
+                AdditionalColorIndices = this.AdditionalColorIndices != null ? new List<short>(this.AdditionalColorIndices) : new List<short>(),
                 ResolveByLayerEffectiveColor = this.ResolveByLayerEffectiveColor,
                 FilterByLayer = this.FilterByLayer,
                 LayerName = this.LayerName,
+                AdditionalLayerNames = this.AdditionalLayerNames != null ? new List<string>(this.AdditionalLayerNames) : new List<string>(),
                 FilterByContent = this.FilterByContent,
                 ContentPattern = this.ContentPattern,
                 ContentMatchType = this.ContentMatchType,

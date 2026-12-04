@@ -59,6 +59,7 @@ $sources = @(
     "LayerMappingWorkbench\Commands\ExtensionCommands.cs",
     "TextFilterWorkbench\Models\TextFilterCriteria.cs",
     "TextFilterWorkbench\Services\TextFilterService.cs",
+    "TextFilterWorkbench\Services\TextFontReplaceService.cs",
     "TextFilterWorkbench\Views\TextFilterDialog.cs",
     "TextFilterWorkbench\Commands\TextFilterCommands.cs",
     "AttributeWorkbench\Services\AttributeModifyService.cs",
@@ -66,7 +67,22 @@ $sources = @(
     "FontWorkbench\Models\FontIssueItem.cs",
     "FontWorkbench\Services\FontDiagnosisService.cs",
     "FontWorkbench\ViewModels\FontFixViewModel.cs",
-    "FontWorkbench\Views\FontFixDialog.cs"
+    "FontWorkbench\Views\FontFixDialog.cs",
+    "DrawingCompareWorkbench\Models\CompareModels.cs",
+    "DrawingCompareWorkbench\Services\CompareVisualOverruleService.cs",
+    "DrawingCompareWorkbench\Services\DrawingCompareEngine.cs",
+    "DrawingCompareWorkbench\Views\DrawingCompareForm.cs",
+    "DrawingCompareWorkbench\Commands\DrawingCompareCommands.cs",
+    "BlockNestedCopyWorkbench\BlockNestedCopyService.cs",
+    "WorkTimeWorkbench\Models\WorkTimeModels.cs",
+    "WorkTimeWorkbench\Services\WorkTimeStorageService.cs",
+    "WorkTimeWorkbench\Services\WorkTimeTrackerService.cs",
+    "WorkTimeWorkbench\Views\WorkTimeDashboardForm.cs",
+    "WorkTimeWorkbench\Commands\WorkTimeCommands.cs",
+    "BlockStyleWorkbench\Models\BlockStyleModels.cs",
+    "BlockStyleWorkbench\Services\BlockStyleEngine.cs",
+    "BlockStyleWorkbench\Views\BlockStyleFloatingBar.cs",
+    "BlockStyleWorkbench\Commands\BlockStyleCommands.cs"
 )
 
 $existing = Get-ChildItem -Path "$PSScriptDir\XY_Toolbox_*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^XY_Toolbox_(\d+)$' } | ForEach-Object { [int]$Matches[1] }
