@@ -347,7 +347,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 228;
+        public static readonly int CurrentBuildVersion = 232;
 
         public static string GetApplicationDirectory()
         {
@@ -851,6 +851,7 @@ namespace XY_Deepening_Toolbox
 
         private static void SyncShortcutsToDocumentIfNeeded(Document doc)
         {
+            if (WorkflowEngine.Engine.WorkflowRuntimeState.IsReplaying) return;
             try
             {
                 if (doc == null || doc.IsDisposed || _shortcutsGeneration <= 0) return;
@@ -5256,7 +5257,7 @@ namespace XY_Deepening_Toolbox
             RegisterSection(sec2);
 
             // 分类 3: 辅助工具 (默认折叠)
-            CategorySection sec3 = CreateCategorySection("辅助工具", 4, exp3);
+            CategorySection sec3 = CreateCategorySection("辅助工具", 5, exp3);
             AddItemRowToSection(sec3, "🔄", "视口重置", "SK0", 
                 "视口重置 (SK0)\n一键快速清除当前图纸布局视口内多余的图层颜色与线型覆盖", 
                 () => SendCadCommand("SK0 "));
@@ -5269,6 +5270,9 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec3, "⏱️", "工时统计", "XYGS",
                 "防篡改隐形施工图工时追踪与看板 (XYGS / GS / WORKTIME / XYGS_SEAL)\n真实有效画图工时无感自动记录（空闲自动暂停并剔除挂机尾数），HMAC-SHA256签名隐形加密存于DWG内部字典，支持定稿永久封存停表及项目文件夹批量导出CSV/CAD表格",
                 () => SendCadCommand("_.XYGS "));
+            AddItemRowToSection(sec3, "🔁", "智能翻图", "XYFT",
+                "施工图智能翻图与工作流引擎 (XYFT / XYWF)\n支持底图一键转Xref、智能镜像防反字、动态块Flip/静态块视觉中心映射、T0/T1逆向快照提取工作流、拓扑匹配与碰撞审图红云线",
+                () => SendCadCommand("_.XYFT "));
             RegisterSection(sec3);
 
             // 分类 4: 系统设置 (默认展开)
@@ -6401,6 +6405,7 @@ namespace XY_Deepening_Toolbox
 
         private static void OnCommandWillStart(object sender, CommandEventArgs e)
         {
+            if (WorkflowEngine.Engine.WorkflowRuntimeState.IsReplaying) return;
             if (!_enabled) return;
             string cmd = e.GlobalCommandName;
             if (IsTextEditingCommand(cmd))
@@ -6417,6 +6422,7 @@ namespace XY_Deepening_Toolbox
 
         private static void OnCommandEnded(object sender, CommandEventArgs e)
         {
+            if (WorkflowEngine.Engine.WorkflowRuntimeState.IsReplaying) return;
             if (!_enabled) return;
             if (IsInRealTextEditing())
             {

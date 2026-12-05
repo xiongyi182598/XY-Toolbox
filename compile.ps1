@@ -82,7 +82,25 @@ $sources = @(
     "BlockStyleWorkbench\Models\BlockStyleModels.cs",
     "BlockStyleWorkbench\Services\BlockStyleEngine.cs",
     "BlockStyleWorkbench\Views\BlockStyleFloatingBar.cs",
-    "BlockStyleWorkbench\Commands\BlockStyleCommands.cs"
+    "BlockStyleWorkbench\Commands\BlockStyleCommands.cs",
+    "WorkflowEngine\Engine\WorkflowRuntimeState.cs",
+    "WorkflowEngine\Engine\WorkflowRunner.cs",
+    "WorkflowEngine\Models\WorkflowOperationModels.cs",
+    "WorkflowEngine\Models\WorkflowPipelineModels.cs",
+    "WorkflowEngine\Adapters\LayerMappingAdapter.cs",
+    "WorkflowEngine\Adapters\CompareDiffAdapter.cs",
+    "WorkflowEngine\Adapters\AttributeAlignmentAdapter.cs",
+    "WorkflowEngine\Adapters\WorkflowTransientHost.cs",
+    "WorkflowEngine\Adapters\AiGatewayAdapter.cs",
+    "WorkflowEngine\Recorder\SnapshotDiffRecorder.cs",
+    "WorkflowEngine\Operators\XrefConvertOperator.cs",
+    "WorkflowEngine\Operators\SmartMirrorOperator.cs",
+    "WorkflowEngine\Operators\LayoutSyncOperator.cs",
+    "WorkflowEngine\Operators\TopologyMatchOperator.cs",
+    "WorkflowEngine\Operators\RuleAuditOperator.cs",
+    "WorkflowEngine\UI\WorkflowViewModel.cs",
+    "WorkflowEngine\UI\WorkflowWorkbenchDialog.cs",
+    "WorkflowEngine\Commands\WorkflowCommands.cs"
 )
 
 $existing = Get-ChildItem -Path "$PSScriptDir\XY_Toolbox_*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^XY_Toolbox_(\d+)$' } | ForEach-Object { [int]$Matches[1] }

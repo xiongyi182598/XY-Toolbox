@@ -432,6 +432,7 @@ namespace WorkTimeWorkbench.Services
 
         private static void OnDocActivityCommand(object sender, CommandEventArgs e)
         {
+            if (XY_Deepening_Toolbox.WorkflowEngine.Engine.WorkflowRuntimeState.IsReplaying) return;
             Document doc = sender as Document;
             if (doc != null)
             {
@@ -456,6 +457,7 @@ namespace WorkTimeWorkbench.Services
 
         private static void TouchDatabaseActivity(Database db)
         {
+            if (XY_Deepening_Toolbox.WorkflowEngine.Engine.WorkflowRuntimeState.IsReplaying) return;
             if (db != null)
             {
                 WorkTimeSessionState st;

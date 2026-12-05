@@ -1993,6 +1993,14 @@
 (defun c:XY_CHANGEFONT () (vl-cmdf "_.XGZ") (princ))
 (defun c:xy_changefont () (c:XGZ))
 
+;; --- Smart Flip Workflow Engine (XYFT / XYWF / XY_WORKFLOW) ---
+(defun c:XYFT () (vl-cmdf "_.XYFT") (princ))
+(defun c:xyft () (c:XYFT))
+(defun c:XYWF () (vl-cmdf "_.XYWF") (princ))
+(defun c:xywf () (c:XYWF))
+(defun c:XY_WORKFLOW () (vl-cmdf "_.XYFT") (princ))
+(defun c:xy_workflow () (c:XYFT))
+
 ;; ========================================================
 ;; 最终覆盖加载用户自定义快捷键映射表 (shortcuts.lsp)，确保绝对不被上述默认别名覆写！
 ;; ========================================================
