@@ -12,7 +12,7 @@
 (if (getvar "SECURELOAD") (setvar "SECURELOAD" 0))
 (if (getvar "ACADLSPASDOC") (setvar "ACADLSPASDOC" 1))
 
-;; ??????λ????????? (??????????汾??????????????)
+;; ??????λ????????? (??????????�??????????????)
 (defun xy:get-toolbox-dir ( / p )
   (cond
     ((setq p (findfile "autoload.lsp"))
@@ -70,7 +70,7 @@
            )
          )
 
-         ;; B. ????? pending_update ?е???滻???????????????
+         ;; B. ????? pending_update ?е???�???????????????
          (setq pend-dir (strcat dir "/pending_update"))
          (if (vl-file-directory-p pend-dir)
            (progn
@@ -100,8 +100,8 @@
    )
 )
 
-;; ?????????????汾?????? (Version-Ranked Dynamic Loader)??
-;; ??????а汾???? DLL (?? XY_Toolbox_105.dll)????????????λ???汾???? (?? 105)
+;; ?????????????�?????? (Version-Ranked Dynamic Loader)??
+;; ??????а�???? DLL (?? XY_Toolbox_105.dll)????????????λ???�???? (?? 105)
 (defun xy:extract-dll-ver (fname / len base num-str i ch in-num)
   (setq base (vl-filename-base fname))
   (setq len (strlen base))
@@ -123,11 +123,11 @@
 )
 
 (defun xy:load-latest-dll ( / dir all-files best-dll best-ver f v target-path )
-  ;; 先扫描目录，计算出 best-ver，再决定是否需要 netload
+  ;; 先扫描目录，计算�?best-ver，再决定是否需�?netload
   (setq dir (xy:get-toolbox-dir))
   (if (and dir (/= dir ""))
     (progn
-      ;; 1. 扫描所有 DLL，选出版本号最大的
+      ;; 1. 扫描所�?DLL，选出版本号最大的
       (setq all-files (vl-directory-files dir "XY_Toolbox*.dll" 1))
       (setq best-dll nil best-ver -1)
       (foreach f all-files
@@ -143,7 +143,7 @@
       (if (not best-dll) (setq best-dll "XY_Toolbox.dll"))
       (setq target-path (strcat dir "/" best-dll))
 
-      ;; 2. 仅在未加载 或 发现更新版本时才执行 netload
+      ;; 2. 仅在未加�?�?发现更新版本时才执行 netload
       (if (or (not *XY-TOOLBOX-LOADED*)
               (not *CURRENT-LOADED-VER*)
               (> best-ver *CURRENT-LOADED-VER*))
@@ -160,7 +160,7 @@
             )
           )
 
-          ;; 3. 执行 netload 加载最新 DLL
+          ;; 3. 执行 netload 加载最�?DLL
           (if (findfile target-path)
             (progn
               (setq target-path (vl-string-translate "\\" "/" target-path))
@@ -169,9 +169,9 @@
               )
               (setq *XY-TOOLBOX-LOADED* t)
               (setq *CURRENT-LOADED-VER* best-ver)
-              (princ (strcat "\n[XY工具箱] 已成功热重载最新核心: " best-dll "\n"))
+              (princ (strcat "\n[XY工具箱] 已成功热重载最新核�? " best-dll "\n"))
 
-              ;; 4. 清理旧版本历史 DLL
+              ;; 4. 清理旧版本历�?DLL
               (foreach f all-files
                 (if (and (/= f best-dll) (/= f "XY_Toolbox.dll"))
                   (vl-catch-all-apply 'vl-file-delete (list (strcat dir "/" f)))
@@ -679,7 +679,7 @@
 
   (if doc (setq blks (vla-get-blocks doc)))
 
-  ;; ????????棬???????????????????????
+  ;; ????????�???????????????????????
   (if (null (tblsearch "LAYER" tar))
     (vl-catch-all-apply
       '(lambda ( / src-data src-ent)
@@ -931,7 +931,7 @@
 (defun c:xhb () (c:fast_merge))
 
 (defun c:fast_merge_quick ()
-  ;; ??????? .NET ?????漶????? (0.005???????У??????)
+  ;; ??????? .NET ?????�????? (0.005???????У??????)
   (xy:load-latest-dll)
   (if (not (vl-catch-all-error-p (vl-catch-all-apply 'vl-cmdf (list "_.FASTMERGE"))))
     (princ)
@@ -975,7 +975,7 @@
 
   (if doc (setq blks (vla-get-blocks doc)))
 
-  ;; ????????棬???????????????????????
+  ;; ????????�???????????????????????
   (if (null (tblsearch "LAYER" tar))
     (vl-catch-all-apply
       '(lambda ( / src-data src-ent)
@@ -1088,7 +1088,108 @@
 
   (princ)
 
+;; ========================================================
+
+;;  VP_PREFIX_SYNC / VPS
+
+;; ========================================================
+
+(defun c:VP_PREFIX_SYNC ( / doc pre local-lyrs prefix-lyrs total synced pfx loc pfx-ent loc-ent pfx-data loc-data pfx-70 loc-70 pfx-new-70 target-data)
+  ;; prefix to strip - $0$ (XREF auto-generated layer prefix)
+  (setq pre (strcat (chr 36) "0" (chr 36)))
+
+  (setq doc (if (vlax-get-acad-object) (vla-get-activedocument (vlax-get-acad-object))))
+  (if (null doc)
+    (progn
+      (princ "\n[VP_PREFIX_SYNC] No active document.")
+      (princ)
+      (exit)
+    )
+  )
+
+  ;; collect all layer names
+  (vlax-for lyr (vla-get-layers doc)
+    (setq local-lyrs (cons (vla-get-name lyr) local-lyrs))
+  )
+
+  ;; find prefix layers that have a local counterpart
+  (setq prefix-lyrs '())
+  (foreach l local-lyrs
+    (if (and (> (strlen l) (strlen pre))
+             (= 0 (vl-string-search pre l 0)))
+      (progn
+        (setq local-name (vl-string-subst "" pre l))
+        (if (and local-name
+                 (/= local-name "")
+                 (vl-position local-name local-lyrs))
+          (setq prefix-lyrs (cons (cons l local-name) prefix-lyrs))
+        )
+      )
+    )
+  )
+
+  (princ "\n=======================================================")
+  (princ (strcat "\n[VP_PREFIX_SYNC] prefix=" pre "  found=" (itoa (length prefix-lyrs))))
+
+  (if (null prefix-lyrs)
+    (progn
+      (princ "\nNo \$0\$ prefixed layers with local match. Nothing to sync.")
+      (princ "\n=======================================================\n")
+      (princ)
+      (exit)
+    )
+  )
+
+  (setq total 0 synced 0)
+
+  (foreach pair prefix-lyrs
+    (setq pfx (car pair))
+    (setq loc (cdr pair))
+    (setq total (1+ total))
+
+    (setq pfx-ent (tblobjname "LAYER" pfx))
+    (setq loc-ent (tblobjname "LAYER" loc))
+
+    (if (and pfx-ent loc-ent)
+      (progn
+        (setq pfx-data (entget pfx-ent))
+        (setq loc-data (entget loc-ent))
+
+        (setq pfx-70 (cdr (assoc 70 pfx-data)))
+        (setq loc-70 (cdr (assoc 70 loc-data)))
+        (if (null pfx-70) (setq pfx-70 0))
+        (if (null loc-70) (setq loc-70 0))
+
+        ;; sync bit 1 (model-space ON/OFF)
+        (setq pfx-new-70 (bo-and pfx-70 (bo-not 1)))
+        (if (= (bo-and loc-70 1) 1)
+          (setq pfx-new-70 (bo-or pfx-new-70 1)))
+
+        ;; sync bit 2 (new-entities flag)
+        (if (= (bo-and loc-70 2) 2)
+          (setq pfx-new-70 (bo-or pfx-new-70 2))
+          (setq pfx-new-70 (bo-and pfx-new-70 (bo-not 2))))
+
+        ;; rebuild layer data with updated group 70
+        (setq target-data (vl-remove-if '(lambda (g) (= (car g) 70)) pfx-data))
+        (setq target-data (cons (cons 70 pfx-new-70) target-data))
+        (entmod target-data)
+
+        (setq synced (1+ synced))
+      )
+    )
+  )
+
+  (princ (strcat "\nSynced " (itoa synced) " / " (itoa total) " layers."))
+  (if (< synced total)
+    (princ (strcat "\nSkipped " (itoa (- total synced)) " (entget failed)." ))
+  )
+  (princ "\n=======================================================\n")
 )
+
+(defun c:VPS () (c:VP_PREFIX_SYNC) (princ))
+
+
 
 
 
@@ -1687,7 +1788,7 @@
 (princ)
 
 
-;; 定义快捷键表加载函数 (将在文件末尾所有默认别名定义完成后再统一调用，防止被默认值覆盖)
+;; 定义快捷键表加载函数 (将在文件末尾所有默认别名定义完成后再统一调用，防止被默认值覆�?
 (defun xy:load-shortcuts-lsp ( / dir sc )
   (setq dir (xy:get-toolbox-dir))
   (if (and dir (/= dir ""))
@@ -1707,7 +1808,7 @@
 (princ)
 
 ;; ========================================================
-;; ???????? (??????临????????????? RELOAD ?????????)
+;; ???????? (??????�????????????? RELOAD ?????????)
 ;; ========================================================
 ;; ???????????? (VPR)
 (defun c:VPR ( / doc lt ltr )
@@ -1746,7 +1847,7 @@
 
 
 ;; ========================================================
-;; XY???? - X??????????????????? (?溣/??)
+;; XY???? - X??????????????????? (?�???)
 ;; ========================================================
 (defun c:XGJ ()
   (if (not *XY-TOOLBOX-LOADED*) (xy:load-latest-dll))
@@ -1785,6 +1886,8 @@
 (defun c:XSK () (vl-cmdf "_.XSK") (princ))
 (defun c:xsk () (c:XSK))
 (defun c:XQL () (c:PU))
+(defun c:VPS () (c:VP_PREFIX_SYNC) (princ))
+(defun c:vps () (c:VPS))
 (defun c:XKJ () (if c:SETKEY (c:SETKEY) (princ "\n??????? XY??????")))
 
 (defun c:RELOAD ( / path dir erase_f )
@@ -1805,7 +1908,7 @@
       (defun c:KSC () (if c:XY_BLOCK_ERASE (c:XY_BLOCK_ERASE) (princ "\n[???] ????????????????...")))
       (defun c:XSC () (c:KSC))
       (defun c:BDE () (c:KSC))
-      ;; 重置版本号，强制触发 netload 加载最新 DLL
+      ;; 重置版本号，强制触发 netload 加载最�?DLL
       (setq *CURRENT-LOADED-VER* 0)
       (setq *XY-TOOLBOX-LOADED* nil)
       (vl-catch-all-apply 'xy:load-latest-dll)
@@ -1822,7 +1925,7 @@
       (princ "  - SK  / SKYS : ????????????????? (?????/???/??????)\n")
       (princ "  - FZW / XFZ  : ??????????λ??????? (???????????????)\n")
       (princ "  - XKB / XLS  : ?λ????λ?????????????????\n")
-      (princ "  - XHB / XJH  : ?淶??????????????????\n")
+      (princ "  - XHB / XJH  : ?�??????????????????\n")
       (princ "  - KSC / XSC  : ????????????????? (???M??????/???)\n")
       (princ "  - XGX / UPDATE: ????????????????\n")
       (princ "  - XGJ / XYGJ : ??????????\n")
@@ -1856,7 +1959,7 @@
 (defun c:UPDATE () (c:XGX))
 (defun c:update () (c:XGX))
 
-;; --- 智能文字选择与批量过滤 (XTX / XSW / XTXD / XTXH / XTXC) ---
+;; --- 智能文字选择与批量过�?(XTX / XSW / XTXD / XTXH / XTXC) ---
 (defun c:XTX () (vl-cmdf "_.XTX") (princ))
 (defun c:xtx () (c:XTX))
 (defun c:XSW () (vl-cmdf "_.XSW") (princ))
@@ -1868,7 +1971,7 @@
 (defun c:XTXC () (vl-cmdf "_.XTXC") (princ))
 (defun c:xtxc () (c:XTXC))
 
-;; --- 智能图纸缺失字体诊断与极速修复 (XZT / FONTFIX) ---
+;; --- 智能图纸缺失字体诊断与极速修�?(XZT / FONTFIX) ---
 (defun c:XZT ()
   (setvar "USERS1" "XZT")
   (vl-cmdf "_.XY_ATTMOD")

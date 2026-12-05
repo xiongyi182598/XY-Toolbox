@@ -73,6 +73,8 @@
 (setq *XY-CUSTOM-ALIASES* (cons 'c:XGL *XY-CUSTOM-ALIASES*))
 (defun c:B0 () (c:BLOCK_LAYER_ZERO) (princ))
 (setq *XY-CUSTOM-ALIASES* (cons 'c:B0 *XY-CUSTOM-ALIASES*))
+(defun c:VPS () (c:VP_PREFIX_SYNC) (princ))
+(setq *XY-CUSTOM-ALIASES* (cons 'c:VPS *XY-CUSTOM-ALIASES*))
 (defun c:XGJ () (vl-cmdf "_.XYSZ") (princ))
 (setq *XY-CUSTOM-ALIASES* (cons 'c:XGJ *XY-CUSTOM-ALIASES*))
 (defun c:XYGJ () (vl-cmdf "_.XYSZ") (princ))

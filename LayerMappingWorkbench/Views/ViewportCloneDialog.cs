@@ -253,20 +253,21 @@ namespace LayerMappingWorkbench.Views
             <!-- 坐标对齐与定位校准参考 (未框选底图时的备用策略) -->
             <Border Background=""#20242D"" BorderBrush=""#3B4252"" BorderThickness=""1"" CornerRadius=""5"" Padding=""8"" Margin=""0,0,0,8"">
                 <StackPanel>
-                    <TextBlock Text=""全局对齐参考模式 (未指定底图范围时的自动定位策略):"" Foreground=""#D8DEE9"" FontSize=""11"" FontWeight=""Bold"" Margin=""0,0,0,4""/>
-                    <StackPanel Orientation=""Horizontal"">
-                        <RadioButton x:Name=""RbCenter"" GroupName=""AlignMode"" Content=""几何中心重合"" IsChecked=""True"" Margin=""0,0,14,0""/>
-                        <RadioButton x:Name=""RbBottomLeft"" GroupName=""AlignMode"" Content=""左下角对齐"" Margin=""0,0,14,0""/>
-                        <RadioButton x:Name=""RbPickPoint"" GroupName=""AlignMode"" Content=""参考点吸附"" Margin=""0,0,8,0""/>
-                        <Button x:Name=""BtnPickPoint"" Content=""拾取点..."" Width=""70"" Height=""22"" Padding=""4,1"" FontSize=""11""/>
-                    </StackPanel>
+                    <TextBlock Text=""全局对齐参考模式 (未指定底图范围时的自动定位策略):"" Foreground=""#D8DEE9"" FontSize=""11"" FontWeight=""Bold"" Margin=""0,0,0,6""/>
+                    <WrapPanel Orientation=""Horizontal"">
+                        <RadioButton x:Name=""RbExactZero"" GroupName=""AlignMode"" Content=""原坐标 1:1 克隆 (同底图零偏移 ΔX=0, ΔY=0)"" IsChecked=""True"" Margin=""0,0,14,4""/>
+                        <RadioButton x:Name=""RbCenter"" GroupName=""AlignMode"" Content=""几何中心重合"" Margin=""0,0,14,4""/>
+                        <RadioButton x:Name=""RbBottomLeft"" GroupName=""AlignMode"" Content=""左下角对齐"" Margin=""0,0,14,4""/>
+                        <RadioButton x:Name=""RbPickPoint"" GroupName=""AlignMode"" Content=""参考点吸附"" Margin=""0,0,8,4""/>
+                        <Button x:Name=""BtnPickPoint"" Content=""拾取点..."" Width=""70"" Height=""22"" Padding=""4,1"" FontSize=""11"" Margin=""0,0,0,4""/>
+                    </WrapPanel>
                     <TextBlock x:Name=""TxtOffsetInfo"" Text=""正在分析模型坐标关系..."" Foreground=""#A3BE8C"" FontSize=""10"" TextWrapping=""Wrap"" Margin=""2,4,0,0""/>
                     <TextBlock x:Name=""TxtPickStatus"" Text="""" Foreground=""#88C0D0"" FontSize=""10"" TextWrapping=""Wrap"" Margin=""2,1,0,0""/>
                 </StackPanel>
             </Border>
 
             <CheckBox x:Name=""ChkSyncLayers"" Content=""自动套用图层智能对位映射规则 (重定向视口冻结图层)"" 
-                      IsChecked=""True"" Foreground=""#ECEFF4"" Margin=""0,2,0,4""/>
+                      IsChecked=""False"" Foreground=""#ECEFF4"" Margin=""0,2,0,4""/>
         </StackPanel>
 
         <!-- 底部操作按钮 -->
@@ -295,6 +296,7 @@ namespace LayerMappingWorkbench.Views
             RadioButton rbSyncAllCenter = (RadioButton)win.FindName("RbSyncAllCenter");
             RadioButton rbKeepRelative = (RadioButton)win.FindName("RbKeepRelative");
 
+            RadioButton rbExactZero = (RadioButton)win.FindName("RbExactZero");
             RadioButton rbCenter = (RadioButton)win.FindName("RbCenter");
             RadioButton rbBottomLeft = (RadioButton)win.FindName("RbBottomLeft");
             RadioButton rbPickPoint = (RadioButton)win.FindName("RbPickPoint");
@@ -398,12 +400,25 @@ namespace LayerMappingWorkbench.Views
             btnPickBox.Click += delegate
             {
                 win.Hide();
+                string prevLayout = null;
+                bool switchedToModel = false;
                 try
                 {
                     Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
                     if (doc != null)
                     {
                         Editor ed = doc.Editor;
+                        if (!doc.Database.TileMode)
+                        {
+                            prevLayout = LayoutManager.Current.CurrentLayout;
+                            using (DocumentLock dl = doc.LockDocument())
+                            {
+                                LayoutManager.Current.CurrentLayout = "Model";
+                            }
+                            switchedToModel = true;
+                            ed.WriteMessage("\n[视口移植] 已自动临时切换至【模型空间】，请框选模型底图范围...");
+                        }
+
                         PromptPointOptions ppo1 = new PromptPointOptions("\n[视口移植] 请指定模型底图范围的第 1 个角点: ");
                         ppo1.AllowNone = false;
                         PromptPointResult ppr1 = ed.GetPoint(ppo1);
@@ -414,8 +429,9 @@ namespace LayerMappingWorkbench.Views
                             PromptPointResult ppr2 = ed.GetCorner(pco);
                             if (ppr2.Status == PromptStatus.OK)
                             {
-                                Point3d pt1 = ppr1.Value;
-                                Point3d pt2 = ppr2.Value;
+                                Matrix3d ucsToWcs = ed.CurrentUserCoordinateSystem;
+                                Point3d pt1 = ppr1.Value.TransformBy(ucsToWcs);
+                                Point3d pt2 = ppr2.Value.TransformBy(ucsToWcs);
                                 double minX = Math.Min(pt1.X, pt2.X);
                                 double maxX = Math.Max(pt1.X, pt2.X);
                                 double minY = Math.Min(pt1.Y, pt2.Y);
@@ -438,6 +454,21 @@ namespace LayerMappingWorkbench.Views
                 }
                 finally
                 {
+                    if (switchedToModel && !string.IsNullOrEmpty(prevLayout))
+                    {
+                        try
+                        {
+                            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+                            if (doc != null)
+                            {
+                                using (DocumentLock dl = doc.LockDocument())
+                                {
+                                    LayoutManager.Current.CurrentLayout = prevLayout;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                     win.Show();
                     win.Activate();
                 }
@@ -447,12 +478,25 @@ namespace LayerMappingWorkbench.Views
             btnPickEntity.Click += delegate
             {
                 win.Hide();
+                string prevLayout = null;
+                bool switchedToModel = false;
                 try
                 {
                     Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
                     if (doc != null)
                     {
                         Editor ed = doc.Editor;
+                        if (!doc.Database.TileMode)
+                        {
+                            prevLayout = LayoutManager.Current.CurrentLayout;
+                            using (DocumentLock dl = doc.LockDocument())
+                            {
+                                LayoutManager.Current.CurrentLayout = "Model";
+                            }
+                            switchedToModel = true;
+                            ed.WriteMessage("\n[视口移植] 已自动临时切换至【模型空间】，请点击模型底图外框多段线或图框...");
+                        }
+
                         PromptEntityOptions peo = new PromptEntityOptions("\n[视口移植] 请点击模型空间中的底图外框多段线或图框: ");
                         peo.AllowNone = false;
                         PromptEntityResult per = ed.GetEntity(peo);
@@ -480,6 +524,21 @@ namespace LayerMappingWorkbench.Views
                 }
                 finally
                 {
+                    if (switchedToModel && !string.IsNullOrEmpty(prevLayout))
+                    {
+                        try
+                        {
+                            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+                            if (doc != null)
+                            {
+                                using (DocumentLock dl = doc.LockDocument())
+                                {
+                                    LayoutManager.Current.CurrentLayout = prevLayout;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                     win.Show();
                     win.Activate();
                 }
@@ -582,10 +641,14 @@ namespace LayerMappingWorkbench.Views
                     catch { }
                 }
 
-                ModelAlignmentMode alignMode = ModelAlignmentMode.Center;
+                ModelAlignmentMode alignMode = ModelAlignmentMode.ExactZeroOffset;
                 Vector2d finalOffset = new Vector2d(0, 0);
 
-                if (rbPickPoint.IsChecked == true && hasPicked)
+                if (rbExactZero != null && rbExactZero.IsChecked == true)
+                {
+                    alignMode = ModelAlignmentMode.ExactZeroOffset;
+                }
+                else if (rbPickPoint.IsChecked == true && hasPicked)
                 {
                     alignMode = ModelAlignmentMode.CustomDelta;
                     finalOffset = pickedOffset;

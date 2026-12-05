@@ -21,28 +21,71 @@ namespace XY_Deepening_Toolbox.WorkflowEngine.Adapters
 
         public WorkflowAiConfig()
         {
-            Endpoint = "https://api.openai.com/v1/chat/completions";
+            Endpoint = "https://apihub.agnes-ai.com/v1";
             ApiKey = "";
-            LlmModel = "gpt-4o-mini";
-            VlmModel = "gpt-4o";
+            LlmModel = "agnes-3.0-flash";
+            VlmModel = "agnes-3.0-flash";
             ProxyUrl = "";
         }
     }
 
     /// <summary>
     /// AI 网关适配器（基于原生 HttpWebRequest + JavaScriptSerializer，零外部依赖）
-    /// 支持 LLM 图层映射补全、自然语言工作流编排与 VLM 局部冲突视觉建议
+    /// 默认兼容 Agnes 网关，自动继承 %LOCALAPPDATA%\XY_ReviewTool\llm_config.json，也支持手动覆盖配置
     /// </summary>
     public static class AiGatewayAdapter
     {
-        private static string GetConfigPath()
+        public static string GetConfigPath()
         {
             string dir = XY_Deepening_Toolbox.Commands.GetApplicationDirectory();
             return Path.Combine(dir, "workflow_ai_config.json");
         }
 
+        public static string GetReviewToolConfigPath()
+        {
+            try
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                return Path.Combine(Path.Combine(localApp, "XY_ReviewTool"), "llm_config.json");
+            }
+            catch { return ""; }
+        }
+
+        public static WorkflowAiConfig LoadFromReviewToolConfig()
+        {
+            WorkflowAiConfig cfg = new WorkflowAiConfig();
+            try
+            {
+                string p = GetReviewToolConfigPath();
+                if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                {
+                    JavaScriptSerializer jss = new JavaScriptSerializer();
+                    Dictionary<string, object> dict = jss.Deserialize<Dictionary<string, object>>(File.ReadAllText(p, Encoding.UTF8));
+                    if (dict != null)
+                    {
+                        if (dict.ContainsKey("base_url") && dict["base_url"] != null)
+                            cfg.Endpoint = dict["base_url"].ToString().Trim();
+                        if (dict.ContainsKey("api_key") && dict["api_key"] != null)
+                            cfg.ApiKey = dict["api_key"].ToString().Trim();
+                        if (dict.ContainsKey("model") && dict["model"] != null)
+                        {
+                            string m = dict["model"].ToString().Trim();
+                            if (!string.IsNullOrEmpty(m))
+                            {
+                                cfg.LlmModel = m;
+                                cfg.VlmModel = m;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return cfg;
+        }
+
         public static WorkflowAiConfig LoadConfig()
         {
+            WorkflowAiConfig reviewCfg = LoadFromReviewToolConfig();
             try
             {
                 string path = GetConfigPath();
@@ -50,11 +93,48 @@ namespace XY_Deepening_Toolbox.WorkflowEngine.Adapters
                 {
                     JavaScriptSerializer jss = new JavaScriptSerializer();
                     WorkflowAiConfig cfg = jss.Deserialize<WorkflowAiConfig>(File.ReadAllText(path, Encoding.UTF8));
-                    if (cfg != null) return cfg;
+                    if (cfg != null)
+                    {
+                        if (string.IsNullOrEmpty(cfg.Endpoint)) cfg.Endpoint = reviewCfg.Endpoint;
+                        if (string.IsNullOrEmpty(cfg.ApiKey)) cfg.ApiKey = reviewCfg.ApiKey;
+                        if (string.IsNullOrEmpty(cfg.LlmModel)) cfg.LlmModel = reviewCfg.LlmModel;
+                        if (string.IsNullOrEmpty(cfg.VlmModel)) cfg.VlmModel = reviewCfg.VlmModel;
+                        return cfg;
+                    }
                 }
             }
             catch { }
-            return new WorkflowAiConfig();
+            return reviewCfg;
+        }
+
+        public static string ResolveChatCompletionsUrl(string endpoint)
+        {
+            string u = (endpoint ?? "").Trim().TrimEnd('/');
+            if (string.IsNullOrEmpty(u)) u = "https://apihub.agnes-ai.com/v1";
+            if (!u.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                u = u + "/chat/completions";
+            }
+            return u;
+        }
+
+        public static bool TestConnection(WorkflowAiConfig cfg, out string message)
+        {
+            message = "";
+            if (cfg == null || string.IsNullOrEmpty(cfg.ApiKey))
+            {
+                message = "API Key 为空，请先填写或读取 ReviewTool 配置。";
+                return false;
+            }
+            string err;
+            string reply = SendChatCompletion(cfg, cfg.LlmModel, "Reply only: OK", null, out err);
+            if (!string.IsNullOrEmpty(reply))
+            {
+                message = "连接成功！模型响应: " + reply;
+                return true;
+            }
+            message = "连接失败: " + err;
+            return false;
         }
 
         public static void SaveConfig(WorkflowAiConfig cfg)
@@ -227,7 +307,8 @@ namespace XY_Deepening_Toolbox.WorkflowEngine.Adapters
                 string json = jss.Serialize(body);
                 byte[] bytes = Encoding.UTF8.GetBytes(json);
 
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(cfg.Endpoint);
+                string targetUrl = ResolveChatCompletionsUrl(cfg.Endpoint);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(targetUrl);
                 req.Method = "POST";
                 req.ContentType = "application/json; charset=utf-8";
                 req.Timeout = 25000;
@@ -254,14 +335,14 @@ namespace XY_Deepening_Toolbox.WorkflowEngine.Adapters
                 Dictionary<string, object> root = jss.Deserialize<Dictionary<string, object>>(respText);
                 if (root != null && root.ContainsKey("choices"))
                 {
-                    object[] choices = root["choices"] as object[];
-                    if (choices != null && choices.Length > 0)
+                    System.Collections.IList choices = root["choices"] as System.Collections.IList;
+                    if (choices != null && choices.Count > 0)
                     {
-                        Dictionary<string, object> first = choices[0] as Dictionary<string, object>;
-                        if (first != null && first.ContainsKey("message"))
+                        System.Collections.IDictionary first = choices[0] as System.Collections.IDictionary;
+                        if (first != null && first.Contains("message"))
                         {
-                            Dictionary<string, object> msg = first["message"] as Dictionary<string, object>;
-                            if (msg != null && msg.ContainsKey("content") && msg["content"] != null)
+                            System.Collections.IDictionary msg = first["message"] as System.Collections.IDictionary;
+                            if (msg != null && msg.Contains("content") && msg["content"] != null)
                             {
                                 return msg["content"].ToString().Trim();
                             }

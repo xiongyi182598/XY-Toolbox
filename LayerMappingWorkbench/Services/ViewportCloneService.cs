@@ -234,8 +234,10 @@ namespace LayerMappingWorkbench.Services
             tgtVp.Height = Height;
 
             // 2. 建立三维观察系与相机基准 (DCS)（必须先于 ViewCenter 设置，防止重置视心）
+            // 注意：offset 为模型世界坐标(WCS)位移，直接叠加到 WCS 基准 ViewTarget 上，
+            // 可天然兼容任意 TwistAngle 旋转视口而无需转换 DCS 偏移！
             tgtVp.ViewDirection = ViewDirection;
-            tgtVp.ViewTarget = ViewTarget;
+            tgtVp.ViewTarget = new Point3d(ViewTarget.X + offset.X, ViewTarget.Y + offset.Y, ViewTarget.Z);
             tgtVp.TwistAngle = TwistAngle;
             tgtVp.LensLength = LensLength;
 
@@ -243,16 +245,17 @@ namespace LayerMappingWorkbench.Services
             tgtVp.CustomScale = CustomScale;
             tgtVp.ViewHeight = ViewHeight;
 
-            // 4. 应用带几何中心偏移补偿的视心 (必须在 DCS 确立后赋值)
-            tgtVp.ViewCenter = new Point2d(ViewCenter.X + offset.X, ViewCenter.Y + offset.Y);
+            // 4. 保持源视口的 DCS 视心偏移
+            tgtVp.ViewCenter = ViewCenter;
         }
     }
 
     public enum ModelAlignmentMode
     {
-        Center,     // 几何中心对齐 (两图图元包围盒几何中心重合)
-        BottomLeft, // 左下角基准对齐 (两图图元包围盒左下角重合)
-        CustomDelta // 自定义或鼠标拾取基准点偏移
+        ExactZeroOffset, // 原坐标 1:1 克隆 (同底图版本互导，零偏移 ΔX=0, ΔY=0)
+        Center,          // 几何中心对齐 (两图图元包围盒几何中心重合)
+        BottomLeft,      // 左下角基准对齐 (两图图元包围盒左下角重合)
+        CustomDelta      // 自定义或鼠标拾取基准点偏移
     }
 
     /// <summary>
@@ -557,7 +560,11 @@ namespace LayerMappingWorkbench.Services
 
                         // 计算源与目标模型空间的几何偏移量
                         Vector2d modelOffset = new Vector2d(0, 0);
-                        if (alignMode == ModelAlignmentMode.CustomDelta)
+                        if (alignMode == ModelAlignmentMode.ExactZeroOffset)
+                        {
+                            modelOffset = new Vector2d(0, 0);
+                        }
+                        else if (alignMode == ModelAlignmentMode.CustomDelta)
                         {
                             modelOffset = customOffset;
                         }
@@ -740,7 +747,7 @@ namespace LayerMappingWorkbench.Services
                                 tgtVp.Color = memento.Color;
                                 tgtVp.LineWeight = memento.LineWeight;
                                 tgtVp.LinetypeScale = memento.LinetypeScale;
-                                tgtVp.Locked = memento.Locked;
+                                tgtVp.Locked = false; // 延迟到所有几何、比例、视心校准完成后再恢复锁定
                                 tgtVp.ShadePlot = memento.ShadePlot;
                                 tgtVp.GridOn = memento.GridOn;
                                 tgtVp.SnapOn = memento.SnapOn;
@@ -753,18 +760,34 @@ namespace LayerMappingWorkbench.Services
                             // ---- 核心强化：底图框选与视口比例精准协同套合 (多个视口看同一个底图) ----
                             if (options.HasModelBaseBox)
                             {
-                                // A. 视心对齐计算 (支持多个视口保持同一个底图)
+                                // A. 视心对齐计算：直接操作 WCS 坐标系的 ViewTarget 并归零 ViewCenter，
+                                // 彻底解决源视口自带 ViewTarget 或 TwistAngle 旋转角度时 WCS/DCS 混用导致的错位！
                                 if (options.MultiViewportSyncCenter)
                                 {
                                     // 保持同一个底图：所有视口同心对齐框选的底图几何中心
-                                    tgtVp.ViewCenter = new Point2d(options.ModelBaseCenter.X, options.ModelBaseCenter.Y);
+                                    tgtVp.ViewTarget = new Point3d(options.ModelBaseCenter.X, options.ModelBaseCenter.Y, srcVp.ViewTarget.Z);
+                                    tgtVp.ViewCenter = Point2d.Origin;
                                 }
                                 else
                                 {
-                                    // 保持源图纸视口相对偏置分布
-                                    double relDx = srcVp.ViewCenter.X - srcModelCenter.X;
-                                    double relDy = srcVp.ViewCenter.Y - srcModelCenter.Y;
-                                    tgtVp.ViewCenter = new Point2d(options.ModelBaseCenter.X + relDx, options.ModelBaseCenter.Y + relDy);
+                                    // 保持源图纸视口相对偏置分布：先将源视口中心从 DCS 还原为 WCS 坐标
+                                    Vector3d zAxis = srcVp.ViewDirection.GetNormal();
+                                    Vector3d xAxis = Vector3d.ZAxis.CrossProduct(zAxis);
+                                    if (xAxis.Length < 1e-6) xAxis = Vector3d.XAxis;
+                                    else xAxis = xAxis.GetNormal();
+                                    Vector3d yAxis = zAxis.CrossProduct(xAxis).GetNormal();
+                                    if (Math.Abs(srcVp.TwistAngle) > 1e-9)
+                                    {
+                                        Matrix3d rot = Matrix3d.Rotation(-srcVp.TwistAngle, zAxis, Point3d.Origin);
+                                        xAxis = xAxis.TransformBy(rot);
+                                        yAxis = yAxis.TransformBy(rot);
+                                    }
+                                    Point3d srcWcsCenter = srcVp.ViewTarget + xAxis * srcVp.ViewCenter.X + yAxis * srcVp.ViewCenter.Y;
+
+                                    double relDx = srcWcsCenter.X - srcModelCenter.X;
+                                    double relDy = srcWcsCenter.Y - srcModelCenter.Y;
+                                    tgtVp.ViewTarget = new Point3d(options.ModelBaseCenter.X + relDx, options.ModelBaseCenter.Y + relDy, srcVp.ViewTarget.Z);
+                                    tgtVp.ViewCenter = Point2d.Origin;
                                 }
 
                                 // B. 视口比例与视野高度适配
@@ -795,6 +818,9 @@ namespace LayerMappingWorkbench.Services
                                 tgtVp.CustomScale = options.TargetCustomScale;
                                 tgtVp.ViewHeight = tgtVp.Height / options.TargetCustomScale;
                             }
+
+                            // 几何、比例、视心全部校准完成后，再恢复源视口的锁定状态
+                            try { tgtVp.Locked = memento.Locked; } catch { }
 
                             // 6. 跨图纸深度克隆非矩形剪裁多段线 (WblockCloneObjects)
                             if (memento.NonRectClipOn && memento.SourceNonRectClipId != ObjectId.Null)

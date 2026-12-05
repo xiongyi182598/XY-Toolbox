@@ -775,40 +775,142 @@ namespace XY_Deepening_Toolbox.WorkflowEngine.UI
         private void BtnAiConfig_Click(object sender, RoutedEventArgs e)
         {
             WorkflowAiConfig cfg = AiGatewayAdapter.LoadConfig();
+            string maskedKey = "";
+            if (!string.IsNullOrEmpty(cfg.ApiKey))
+            {
+                maskedKey = cfg.ApiKey.Length > 8
+                    ? (cfg.ApiKey.Substring(0, 4) + "********" + cfg.ApiKey.Substring(cfg.ApiKey.Length - 4))
+                    : "********";
+            }
+
             Window cw = new Window
             {
-                Title = "AI 网关配置 (workflow_ai_config.json)",
-                Width = 440,
-                Height = 290,
+                Title = "AI 网关配置 (默认兼容 Agnes / 可手动调整)",
+                Width = 480,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Owner = _window,
-                Background = System.Windows.Media.Brushes.DimGray
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(30, 34, 42)),
+                ResizeMode = ResizeMode.NoResize
             };
-            StackPanel sp = new StackPanel { Margin = new Thickness(12) };
-            TextBox tbEp = new TextBox { Text = cfg.Endpoint ?? "", Margin = new Thickness(0, 2, 0, 8) };
-            TextBox tbKey = new TextBox { Text = cfg.ApiKey ?? "", Margin = new Thickness(0, 2, 0, 8) };
-            TextBox tbLlm = new TextBox { Text = cfg.LlmModel ?? "gpt-4o-mini", Margin = new Thickness(0, 2, 0, 8) };
-            TextBox tbVlm = new TextBox { Text = cfg.VlmModel ?? "gpt-4o", Margin = new Thickness(0, 2, 0, 8) };
-            Button btnSave = new Button { Content = "保存配置", Width = 100, Height = 28, HorizontalAlignment = HorizontalAlignment.Right };
+
+            StackPanel sp = new StackPanel { Margin = new Thickness(14) };
+            TextBlock lblHint = new TextBlock
+            {
+                Text = "默认自动继承 %LOCALAPPDATA%\\XY_ReviewTool\\llm_config.json (Agnes)，也可手动覆盖：",
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 192, 208)),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+
+            TextBox tbEp = new TextBox
+            {
+                Text = cfg.Endpoint ?? "https://apihub.agnes-ai.com/v1",
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(21, 24, 32)),
+                Foreground = System.Windows.Media.Brushes.White,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(0, 2, 0, 8)
+            };
+            TextBox tbKey = new TextBox
+            {
+                Text = "",
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(21, 24, 32)),
+                Foreground = System.Windows.Media.Brushes.White,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(0, 2, 0, 8)
+            };
+            TextBox tbLlm = new TextBox
+            {
+                Text = cfg.LlmModel ?? "agnes-3.0-flash",
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(21, 24, 32)),
+                Foreground = System.Windows.Media.Brushes.White,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(0, 2, 0, 8)
+            };
+            TextBox tbVlm = new TextBox
+            {
+                Text = cfg.VlmModel ?? "agnes-3.0-flash",
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(21, 24, 32)),
+                Foreground = System.Windows.Media.Brushes.White,
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(0, 2, 0, 10)
+            };
+
+            StackPanel btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            Button btnSyncAgnes = new Button { Content = "🔄 读取 Agnes 配置", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 6, 0) };
+            Button btnTest = new Button { Content = "🔌 测试连接", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 6, 0) };
+            Button btnSave = new Button
+            {
+                Content = "💾 保存配置",
+                Padding = new Thickness(14, 5, 14, 5),
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(43, 91, 132)),
+                Foreground = System.Windows.Media.Brushes.White
+            };
+
+            btnSyncAgnes.Click += delegate
+            {
+                WorkflowAiConfig rc = AiGatewayAdapter.LoadFromReviewToolConfig();
+                tbEp.Text = rc.Endpoint ?? "https://apihub.agnes-ai.com/v1";
+                tbLlm.Text = rc.LlmModel ?? "agnes-3.0-flash";
+                tbVlm.Text = rc.VlmModel ?? "agnes-3.0-flash";
+                if (!string.IsNullOrEmpty(rc.ApiKey))
+                {
+                    cfg.ApiKey = rc.ApiKey;
+                    tbKey.Text = "";
+                }
+                MessageBox.Show("已从 XY_ReviewTool 读取 Agnes 配置！", "同步成功", MessageBoxButton.OK, MessageBoxImage.Information);
+            };
+
+            btnTest.Click += delegate
+            {
+                WorkflowAiConfig testCfg = new WorkflowAiConfig
+                {
+                    Endpoint = tbEp.Text.Trim(),
+                    ApiKey = !string.IsNullOrEmpty(tbKey.Text.Trim()) ? tbKey.Text.Trim() : cfg.ApiKey,
+                    LlmModel = tbLlm.Text.Trim(),
+                    VlmModel = tbVlm.Text.Trim()
+                };
+                string testMsg;
+                bool ok = AiGatewayAdapter.TestConnection(testCfg, out testMsg);
+                MessageBox.Show(testMsg, ok ? "连接测试通过" : "连接测试失败", MessageBoxButton.OK,
+                    ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            };
+
             btnSave.Click += delegate
             {
                 cfg.Endpoint = tbEp.Text.Trim();
-                cfg.ApiKey = tbKey.Text.Trim();
+                if (!string.IsNullOrEmpty(tbKey.Text.Trim()))
+                {
+                    cfg.ApiKey = tbKey.Text.Trim();
+                }
                 cfg.LlmModel = tbLlm.Text.Trim();
                 cfg.VlmModel = tbVlm.Text.Trim();
                 AiGatewayAdapter.SaveConfig(cfg);
                 cw.Close();
             };
 
-            sp.Children.Add(new TextBlock { Text = "Endpoint URL:", Foreground = System.Windows.Media.Brushes.White });
+            sp.Children.Add(lblHint);
+            sp.Children.Add(new TextBlock { Text = "API Base URL (Agnes / OpenAI 兼容):", Foreground = System.Windows.Media.Brushes.White });
             sp.Children.Add(tbEp);
-            sp.Children.Add(new TextBlock { Text = "API Key:", Foreground = System.Windows.Media.Brushes.White });
+            sp.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(maskedKey)
+                    ? "API Key:"
+                    : string.Format("API Key (当前已保存: {0}，留空表示保留原密钥):", maskedKey),
+                Foreground = System.Windows.Media.Brushes.White
+            });
             sp.Children.Add(tbKey);
-            sp.Children.Add(new TextBlock { Text = "LLM Model:", Foreground = System.Windows.Media.Brushes.White });
+            sp.Children.Add(new TextBlock { Text = "LLM Model (文本编排/图层映射):", Foreground = System.Windows.Media.Brushes.White });
             sp.Children.Add(tbLlm);
-            sp.Children.Add(new TextBlock { Text = "VLM Model:", Foreground = System.Windows.Media.Brushes.White });
+            sp.Children.Add(new TextBlock { Text = "VLM Model (视觉碰撞建议):", Foreground = System.Windows.Media.Brushes.White });
             sp.Children.Add(tbVlm);
-            sp.Children.Add(btnSave);
+
+            btnRow.Children.Add(btnSyncAgnes);
+            btnRow.Children.Add(btnTest);
+            btnRow.Children.Add(btnSave);
+            sp.Children.Add(btnRow);
+
             cw.Content = sp;
             cw.ShowDialog();
         }
