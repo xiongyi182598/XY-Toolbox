@@ -100,7 +100,10 @@ $sources = @(
     "WorkflowEngine\Operators\RuleAuditOperator.cs",
     "WorkflowEngine\UI\WorkflowViewModel.cs",
     "WorkflowEngine\UI\WorkflowWorkbenchDialog.cs",
-    "WorkflowEngine\Commands\WorkflowCommands.cs"
+    "WorkflowEngine\Commands\WorkflowCommands.cs",
+    "XrefQuickEditWorkbench\XrefQuickEditService.cs",
+    "XrefQuickEditWorkbench\XrefProxyEditEngine.cs",
+    "XrefQuickEditWorkbench\XrefQuickEditFloatingBar.cs"
 )
 
 $existing = Get-ChildItem -Path "$PSScriptDir\XY_Toolbox_*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^XY_Toolbox_(\d+)$' } | ForEach-Object { [int]$Matches[1] }

@@ -37,6 +37,7 @@ namespace XY_Deepening_Toolbox
                 System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(WorkTimeWorkbench.Commands.WorkTimeCommands).TypeHandle);
                 WorkTimeWorkbench.Services.WorkTimeTrackerService.Initialize();
                 Commands.EnsureDocumentShortcutSyncHooked();
+                global::XY_Toolbox.XrefQuickEditWorkbench.XrefProxyEditEngine.EnsureSaveHookAttached();
                 try
                 {
                     System.Threading.Tasks.Task.Factory.StartNew(() =>
@@ -347,7 +348,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 239;
+        public static readonly int CurrentBuildVersion = 260;
 
         public static string GetApplicationDirectory()
         {
@@ -536,6 +537,7 @@ namespace XY_Deepening_Toolbox
                 BroadcastLoadShortcutsLsp(shortcutsFile);
                 RefreshPaletteShortcuts();
                 TryForwardToLatest("SyncShortcutsCommand");
+                TryForwardToLatest("EnsureProxySaveHookCommand");
 
                 ed.WriteMessage("\n========================================================");
                 ed.WriteMessage(string.Format("\n★ [XY工具箱] 程序热重载成功 (XCZ)！当前运行核心: v{0}", Math.Max(CurrentBuildVersion, bestVer)));
@@ -1376,6 +1378,21 @@ namespace XY_Deepening_Toolbox
                     doc.Editor.WriteMessage("\n[错误] 智能对位看板呼出失败: " + ex.Message + "\n");
                 }
             }
+        }
+
+        // ========================================================
+        // 外部参照（XREF）无感快改入口（支持 XCZ 热重载自动转发）
+        // ========================================================
+        public static void ShowXrefQuickEditCommand()
+        {
+            if (TryForwardToLatest("ShowXrefQuickEditCommand")) return;
+            global::XY_Toolbox.XrefQuickEditWorkbench.XrefQuickEditFloatingBar.ShowBar();
+        }
+
+        public static void EnsureProxySaveHookCommand()
+        {
+            if (TryForwardToLatest("EnsureProxySaveHookCommand")) return;
+            global::XY_Toolbox.XrefQuickEditWorkbench.XrefProxyEditEngine.EnsureSaveHookAttached();
         }
 
         // ========================================================
@@ -3142,6 +3159,7 @@ namespace XY_Deepening_Toolbox
             AddItem(pnlScroll, ref top, "CMD_BLOCK_STRETCH", "11. 原位编块 (免在位拉伸平移)", "(外部框选块内线条静默S拉伸或M平移，无感修改)", "XKB, XLS");
             AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "12. 门窗编号精修 (字高/字体/对称挪位)", "(专为天正门窗块与属性块打造：合并编号、改字体字高层色、镜像对称平移)", "XSY, MW, MY, XGA");
             AddItem(pnlScroll, ref top, "CMD_BLOCK_ZERO", "13. 图块归零 (深度归至0层)", "(穿透各级嵌套块，强制将内部全部图元深度归入0层)", "XGL, B0");
+            AddItem(pnlScroll, ref top, "CMD_XREF_QUICKEDIT", "14. 外参快改 (底图直接改)", "(把外参解开当普通图改，用完存回原文件，含塞图/点删/撤回)", "XGW, XZK, XTB, XFQ");
 
             top += 6;
             // 分组 3: 系统与设置 (4项)
@@ -5254,6 +5272,9 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec2, "🧹", "图块归零", ResolveHotkey(hk, "CMD_BLOCK_ZERO", "XGL"), 
                 "图块归零 (XGL)\n穿透嵌套块，彻底清洗全图所有图块内部图元至0层，颜色线型归ByLayer", 
                 () => SendCadCommand("XGL "));
+            AddItemRowToSection(sec2, "🛠️", "外参快改", ResolveHotkey(hk, "CMD_XREF_QUICKEDIT", "XGW"),
+                "外参快改 (XGW / XZK / XTB)\n把外部参照直接解开当普通图改，支持修剪拉伸删除，改完自动存回原文件并还原参照（含塞进底图 XTR / 点删底图 XWS）",
+                () => Commands.ShowXrefQuickEditCommand());
             RegisterSection(sec2);
 
             // 分类 3: 辅助工具 (默认折叠)

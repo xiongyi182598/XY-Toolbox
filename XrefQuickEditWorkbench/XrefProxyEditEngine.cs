@@ -1,0 +1,1158 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Web.Script.Serialization;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.EditorInput;
+using Autodesk.AutoCAD.Geometry;
+
+namespace XY_Toolbox.XrefQuickEditWorkbench
+{
+    /// <summary>
+    /// 持久化保存在宿主图字典中的外部参照代理会话信息（支持崩溃/重开恢复）
+    /// </summary>
+    public class XrefProxySession
+    {
+        public string XrefRefHandle { get; set; }
+        public string XrefName { get; set; }
+        public string XrefFilePath { get; set; }
+        public double[] MatrixValues { get; set; }
+        public List<string> BaseLayerNames { get; set; }
+        public List<string> OriginalHandles { get; set; }
+        public DateTime StartedAt { get; set; }
+
+        public XrefProxySession()
+        {
+            MatrixValues = new double[16];
+            BaseLayerNames = new List<string>();
+            OriginalHandles = new List<string>();
+        }
+
+        public Matrix3d ToMatrix3d()
+        {
+            if (MatrixValues == null || MatrixValues.Length != 16) return Matrix3d.Identity;
+            return new Matrix3d(MatrixValues);
+        }
+
+        public void FromMatrix3d(Matrix3d mat)
+        {
+            MatrixValues = mat.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// 外部参照透明解包代理引擎：彻底摆脱 REFEDIT 限制，像普通图元一样自由编辑并在同步/保存时差分回写
+    /// </summary>
+    public static class XrefProxyEditEngine
+    {
+        public const string ProxyRegAppName = "XY_XREF_PROXY_V1";
+        private const string DictKey = "XY_XREF_PROXY_SESSIONS";
+
+        private static bool _saveHookAttached = false;
+        public static bool AutoSyncOnSave = false;
+        private static bool _isSyncingNow = false;
+        public static string LastSyncSummary = string.Empty;
+
+        /// <summary>
+        /// 确保文档保存监听已挂载（Ctrl+S 自动触发同步并收拢）
+        /// </summary>
+        public static void EnsureSaveHookAttached()
+        {
+            if (_saveHookAttached) return;
+            try
+            {
+                Application.DocumentManager.DocumentCreated += delegate(object sender, DocumentCollectionEventArgs e)
+                {
+                    if (e != null && e.Document != null)
+                    {
+                        AttachDocumentSaveHook(e.Document);
+                    }
+                };
+                foreach (Document doc in Application.DocumentManager)
+                {
+                    AttachDocumentSaveHook(doc);
+                }
+                _saveHookAttached = true;
+            }
+            catch { }
+        }
+
+        private static readonly HashSet<IntPtr> _hookedDocs = new HashSet<IntPtr>();
+
+        public static void AttachDocumentSaveHook(Document doc)
+        {
+            if (doc == null) return;
+            try
+            {
+                IntPtr key = doc.UnmanagedObject;
+                if (_hookedDocs.Contains(key)) return;
+                doc.CommandWillStart += OnDocumentCommandWillStart;
+                doc.CommandEnded += OnDocumentCommandEnded;
+                _hookedDocs.Add(key);
+            }
+            catch { }
+        }
+
+        private static void OnDocumentCommandWillStart(object sender, CommandEventArgs e)
+        {
+            if (_isSyncingNow) return;
+            if (e == null || string.IsNullOrEmpty(e.GlobalCommandName)) return;
+
+            string cmd = e.GlobalCommandName.ToUpperInvariant();
+            if (cmd != "QSAVE" && cmd != "SAVE") return;
+
+            Document doc = sender as Document;
+            if (doc == null) return;
+
+            List<XrefProxySession> sessions = LoadSessions(doc.Database);
+            if (sessions == null || sessions.Count == 0) return;
+
+            if (!AutoSyncOnSave)
+            {
+                doc.Editor.WriteMessage("\n[外参快改] 提示：当前底图仍处于解开状态，改完后请点击面板上的「保存还原 (XTB)」写回底图。");
+            }
+        }
+
+        private static void OnDocumentCommandEnded(object sender, CommandEventArgs e)
+        {
+            if (!AutoSyncOnSave || _isSyncingNow) return;
+            if (e == null || string.IsNullOrEmpty(e.GlobalCommandName)) return;
+
+            string cmd = e.GlobalCommandName.ToUpperInvariant();
+            if (cmd != "QSAVE" && cmd != "SAVE") return;
+
+            Document doc = sender as Document;
+            if (doc == null) return;
+
+            List<XrefProxySession> sessions = LoadSessions(doc.Database);
+            if (sessions == null || sessions.Count == 0) return;
+
+            _isSyncingNow = true;
+            try
+            {
+                string msg;
+                bool ok = CommitAndCollapseAll(doc, out msg);
+                if (!string.IsNullOrEmpty(msg))
+                {
+                    doc.Editor.WriteMessage("\n[Ctrl+S 外参自动同步] " + msg);
+                }
+                if (!ok)
+                {
+                    doc.Editor.WriteMessage("\n[警告] 外部参照自动回写未完成，请手动点击「保存还原 (XTB)」。");
+                }
+            }
+            finally
+            {
+                _isSyncingNow = false;
+            }
+        }
+
+        /// <summary>
+        /// 判断当前图纸是否存在正在展开的无感代理会话
+        /// </summary>
+        public static bool HasActiveProxySession(Database db)
+        {
+            List<XrefProxySession> list = LoadSessions(db);
+            return list != null && list.Count > 0;
+        }
+
+        public static List<XrefProxySession> LoadSessions(Database db)
+        {
+            List<XrefProxySession> result = new List<XrefProxySession>();
+            if (db == null) return result;
+
+            try
+            {
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    DBDictionary nod = (DBDictionary)tr.GetObject(db.NamedObjectsDictionaryId, OpenMode.ForRead);
+                    if (nod.Contains(DictKey))
+                    {
+                        Xrecord xrec = tr.GetObject(nod.GetAt(DictKey), OpenMode.ForRead) as Xrecord;
+                        if (xrec != null && xrec.Data != null)
+                        {
+                            TypedValue[] vals = xrec.Data.AsArray();
+                            if (vals != null && vals.Length > 0 && vals[0].Value != null)
+                            {
+                                string json = vals[0].Value.ToString();
+                                if (!string.IsNullOrEmpty(json))
+                                {
+                                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                                    ser.MaxJsonLength = int.MaxValue;
+                                    List<XrefProxySession> parsed = ser.Deserialize<List<XrefProxySession>>(json);
+                                    if (parsed != null) result = parsed;
+                                }
+                            }
+                        }
+                    }
+                    tr.Commit();
+                }
+            }
+            catch { }
+
+            return result;
+        }
+
+        private static void SaveSessions(Database db, List<XrefProxySession> sessions)
+        {
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                DBDictionary nod = (DBDictionary)tr.GetObject(db.NamedObjectsDictionaryId, OpenMode.ForWrite);
+                if (sessions == null || sessions.Count == 0)
+                {
+                    if (nod.Contains(DictKey))
+                    {
+                        ObjectId oldId = nod.GetAt(DictKey);
+                        nod.Remove(DictKey);
+                        DBObject oldObj = tr.GetObject(oldId, OpenMode.ForWrite);
+                        if (oldObj != null) oldObj.Erase();
+                    }
+                }
+                else
+                {
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    ser.MaxJsonLength = int.MaxValue;
+                    string json = ser.Serialize(sessions);
+
+                    Xrecord xrec;
+                    if (nod.Contains(DictKey))
+                    {
+                        xrec = (Xrecord)tr.GetObject(nod.GetAt(DictKey), OpenMode.ForWrite);
+                    }
+                    else
+                    {
+                        xrec = new Xrecord();
+                        nod.SetAt(DictKey, xrec);
+                        tr.AddNewlyCreatedDBObject(xrec, true);
+                    }
+                    xrec.Data = new ResultBuffer(new TypedValue((int)DxfCode.Text, json));
+                }
+                tr.Commit();
+            }
+        }
+
+        private static void EnsureRegApp(Database db, Transaction tr)
+        {
+            RegAppTable rat = (RegAppTable)tr.GetObject(db.RegAppTableId, OpenMode.ForRead);
+            if (!rat.Has(ProxyRegAppName))
+            {
+                rat.UpgradeOpen();
+                RegAppTableRecord rec = new RegAppTableRecord();
+                rec.Name = ProxyRegAppName;
+                rat.Add(rec);
+                tr.AddNewlyCreatedDBObject(rec, true);
+            }
+        }
+
+        /// <summary>
+        /// 计算实体的几何与属性轻量指纹（覆盖位置、尺寸、文字、块姿态、线宽等，确保任何修改都能准确识别）
+        /// </summary>
+        private static string ComputeEntityFingerprint(Entity ent)
+        {
+            if (ent == null) return string.Empty;
+            string minStr = "0,0,0";
+            string maxStr = "0,0,0";
+            try
+            {
+                Extents3d ext = ent.GeometricExtents;
+                minStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z);
+                maxStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z);
+            }
+            catch { }
+
+            string layer = ent.Layer ?? string.Empty;
+            int pipe = layer.LastIndexOf('|');
+            if (pipe >= 0 && pipe < layer.Length - 1) layer = layer.Substring(pipe + 1);
+
+            string lt = string.Empty;
+            try { lt = ent.Linetype ?? string.Empty; } catch { }
+
+            string extra = string.Empty;
+            try
+            {
+                if (ent is Line)
+                {
+                    Line l = (Line)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3}->{2:F3},{3:F3}", l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y);
+                }
+                else if (ent is Polyline)
+                {
+                    Polyline pl = (Polyline)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "V{0}|L{1:F3}|C{2}", pl.NumberOfVertices, pl.Length, pl.Closed ? 1 : 0);
+                }
+                else if (ent is DBText)
+                {
+                    DBText t = (DBText)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "T:{0}|{1:F3},{2:F3}|R{3:F4}|H{4:F2}", t.TextString, t.Position.X, t.Position.Y, t.Rotation, t.Height);
+                }
+                else if (ent is MText)
+                {
+                    MText mt = (MText)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "M:{0}|{1:F3},{2:F3}|R{3:F4}|H{4:F2}", mt.Contents, mt.Location.X, mt.Location.Y, mt.Rotation, mt.TextHeight);
+                }
+                else if (ent is BlockReference)
+                {
+                    BlockReference br = (BlockReference)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "B:{0}|{1:F3},{2:F3}|R{3:F4}|S{4:F3},{5:F3}", br.Name, br.Position.X, br.Position.Y, br.Rotation, br.ScaleFactors.X, br.ScaleFactors.Y);
+                }
+                else if (ent is Circle)
+                {
+                    Circle c = (Circle)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "C:{0:F3},{1:F3}|R{2:F3}", c.Center.X, c.Center.Y, c.Radius);
+                }
+                else if (ent is Arc)
+                {
+                    Arc a = (Arc)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "A:{0:F3},{1:F3}|R{2:F3}|{3:F4}-{4:F4}", a.Center.X, a.Center.Y, a.Radius, a.StartAngle, a.EndAngle);
+                }
+                else if (ent is Hatch)
+                {
+                    Hatch h = (Hatch)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "H:{0}|{1:F2}", h.PatternName, h.Area);
+                }
+                else if (ent is Dimension)
+                {
+                    Dimension d = (Dimension)ent;
+                    extra = string.Format(CultureInfo.InvariantCulture, "D:{0}|{1:F3}", d.DimensionText, d.Measurement);
+                }
+            }
+            catch { }
+
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}",
+                ent.GetType().Name,
+                layer,
+                ent.ColorIndex,
+                lt,
+                (int)ent.LineWeight,
+                minStr,
+                maxStr,
+                extra);
+        }
+
+        private static void WriteProxyXData(Entity ent, string xrefName, string xrefPath, string originHandle, string fingerprint)
+        {
+            ResultBuffer rb = new ResultBuffer(
+                new TypedValue((int)DxfCode.ExtendedDataRegAppName, ProxyRegAppName),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, xrefName ?? string.Empty),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, xrefPath ?? string.Empty),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, originHandle ?? string.Empty),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, fingerprint ?? string.Empty)
+            );
+            ent.XData = rb;
+        }
+
+        private static bool TryReadProxyXData(Entity ent, out string xrefName, out string xrefPath, out string originHandle, out string fingerprint)
+        {
+            xrefName = string.Empty;
+            xrefPath = string.Empty;
+            originHandle = string.Empty;
+            fingerprint = string.Empty;
+            if (ent == null) return false;
+
+            ResultBuffer rb = ent.GetXDataForApplication(ProxyRegAppName);
+            if (rb == null) return false;
+
+            TypedValue[] arr = rb.AsArray();
+            if (arr == null || arr.Length < 1) return false;
+
+            xrefName = (arr.Length > 1 && arr[1].Value != null) ? arr[1].Value.ToString() : string.Empty;
+            xrefPath = (arr.Length > 2 && arr[2].Value != null) ? arr[2].Value.ToString() : string.Empty;
+            originHandle = (arr.Length > 3 && arr[3].Value != null) ? arr[3].Value.ToString() : string.Empty;
+            fingerprint = (arr.Length > 4 && arr[4].Value != null) ? arr[4].Value.ToString() : string.Empty;
+            return true;
+        }
+
+        private static Handle ParseHandle(string hexStr)
+        {
+            long val = Convert.ToInt64(hexStr, 16);
+            return new Handle(val);
+        }
+
+        /// <summary>
+        /// 若实体所在图层被锁定，先临时解锁并记录以便后续恢复，避免 eOnLockedLayer 异常
+        /// </summary>
+        private static void UnlockEntityLayerIfNeeded(Transaction tr, Entity ent, List<ObjectId> unlockedLayerIds)
+        {
+            if (ent == null || unlockedLayerIds == null) return;
+            try
+            {
+                LayerTableRecord ltr = tr.GetObject(ent.LayerId, OpenMode.ForRead) as LayerTableRecord;
+                if (ltr != null && ltr.IsLocked)
+                {
+                    ltr.UpgradeOpen();
+                    ltr.IsLocked = false;
+                    if (!unlockedLayerIds.Contains(ltr.ObjectId))
+                    {
+                        unlockedLayerIds.Add(ltr.ObjectId);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void RestoreLockedLayers(Transaction tr, List<ObjectId> unlockedLayerIds)
+        {
+            if (unlockedLayerIds == null || unlockedLayerIds.Count == 0) return;
+            for (int i = 0; i < unlockedLayerIds.Count; i++)
+            {
+                try
+                {
+                    LayerTableRecord ltr = tr.GetObject(unlockedLayerIds[i], OpenMode.ForWrite) as LayerTableRecord;
+                    if (ltr != null) ltr.IsLocked = true;
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// 第一步（XZK）：无感展开外部参照为普通图元（零弹窗、全原生命令兼容）
+        /// </summary>
+        public static bool UnpackXrefForTransparentEdit(Document doc, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            EnsureSaveHookAttached();
+            Database hostDb = doc.Database;
+            Editor ed = doc.Editor;
+
+            // 1. 选取目标外部参照
+            XrefPickTarget target = XrefQuickEditService.TryGetSingleLoadedXref(hostDb);
+            if (target == null)
+            {
+                string err;
+                target = XrefQuickEditService.PickNestedXrefEntity(doc, "\n[无感展开参照] 请点选要展开编辑的外部参照底图: ", out err);
+                if (target == null)
+                {
+                    message = string.IsNullOrEmpty(err) ? "已取消展开。" : err;
+                    return false;
+                }
+            }
+
+            // 检查该参照是否已经处于展开态
+            List<XrefProxySession> sessions = LoadSessions(hostDb);
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                if (sessions[i].XrefFilePath.Equals(target.XrefFilePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    message = string.Format("外部参照【{0}】当前已处于无感展开编辑状态，直接修改即可（按 Ctrl+S 或点 XTB 同步收拢）。", target.XrefName);
+                    return true;
+                }
+            }
+
+            // 2. 写锁预检与滚动快照备份
+            string lockReason;
+            if (!XrefQuickEditService.CheckXrefWriteLock(target.XrefFilePath, out lockReason))
+            {
+                message = lockReason;
+                return false;
+            }
+
+            XrefQuickEditService.BackupXrefFile(target.XrefName, target.XrefFilePath, target.XrefBtrId, "无感展开前快照");
+
+            int unpackedCount = 0;
+            XrefProxySession newSession = new XrefProxySession();
+            newSession.XrefName = target.XrefName;
+            newSession.XrefFilePath = target.XrefFilePath;
+            newSession.StartedAt = DateTime.Now;
+
+            using (DocumentLock dl = doc.LockDocument())
+            {
+                Matrix3d blkTransform = Matrix3d.Identity;
+                using (Transaction tr = hostDb.TransactionManager.StartTransaction())
+                {
+                    BlockReference br = tr.GetObject(target.XrefRefId, OpenMode.ForRead) as BlockReference;
+                    if (br == null)
+                    {
+                        message = "未找到外部参照块引用。";
+                        return false;
+                    }
+
+                    List<ObjectId> unlockedLayers = new List<ObjectId>();
+                    UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
+                    br.UpgradeOpen();
+
+                    newSession.XrefRefHandle = br.Handle.ToString();
+                    blkTransform = br.BlockTransform;
+                    newSession.FromMatrix3d(blkTransform);
+                    br.Visible = false;
+                    EnsureRegApp(hostDb, tr);
+
+                    RestoreLockedLayers(tr, unlockedLayers);
+                    tr.Commit();
+                }
+
+                // 3. 后台读取源 DWG 并克隆到宿主模型空间
+                using (Database xrefDb = new Database(false, true))
+                {
+                    xrefDb.ReadDwgFile(target.XrefFilePath, FileShare.ReadWrite, true, "");
+                    xrefDb.CloseInput(true);
+
+                    ObjectIdCollection srcIds = new ObjectIdCollection();
+                    Dictionary<ObjectId, string> srcHandleById = new Dictionary<ObjectId, string>();
+
+                    using (Transaction trXref = xrefDb.TransactionManager.StartTransaction())
+                    {
+                        LayerTable xlt = (LayerTable)trXref.GetObject(xrefDb.LayerTableId, OpenMode.ForRead);
+                        foreach (ObjectId lid in xlt)
+                        {
+                            LayerTableRecord ltr = trXref.GetObject(lid, OpenMode.ForRead) as LayerTableRecord;
+                            if (ltr != null && !string.IsNullOrEmpty(ltr.Name))
+                            {
+                                newSession.BaseLayerNames.Add(ltr.Name);
+                            }
+                        }
+
+                        BlockTable xbt = (BlockTable)trXref.GetObject(xrefDb.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord xMs = (BlockTableRecord)trXref.GetObject(xbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                        foreach (ObjectId eid in xMs)
+                        {
+                            Entity ent = trXref.GetObject(eid, OpenMode.ForRead) as Entity;
+                            if (ent != null && !ent.IsErased)
+                            {
+                                string hStr = ent.Handle.ToString();
+                                srcIds.Add(eid);
+                                srcHandleById[eid] = hStr;
+                                newSession.OriginalHandles.Add(hStr);
+                            }
+                        }
+                        trXref.Commit();
+                    }
+
+                    if (srcIds.Count > 0)
+                    {
+                        ObjectId hostMsId;
+                        using (Transaction trMs = hostDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable hbt = (BlockTable)trMs.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
+                            hostMsId = hbt[BlockTableRecord.ModelSpace];
+                            trMs.Commit();
+                        }
+
+                        IdMapping idMap = new IdMapping();
+                        xrefDb.WblockCloneObjects(srcIds, hostMsId, idMap, DuplicateRecordCloning.Ignore, false);
+
+                        using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
+                        {
+                            List<ObjectId> unlockedHostLayers = new List<ObjectId>();
+                            foreach (ObjectId srcId in srcIds)
+                            {
+                                if (!idMap.Contains(srcId)) continue;
+                                IdPair pair = idMap[srcId];
+                                if (pair == null || !pair.IsCloned || pair.Value == ObjectId.Null) continue;
+
+                                Entity clonedEnt = trHost.GetObject(pair.Value, OpenMode.ForRead) as Entity;
+                                if (clonedEnt == null) continue;
+
+                                UnlockEntityLayerIfNeeded(trHost, clonedEnt, unlockedHostLayers);
+                                clonedEnt.UpgradeOpen();
+
+                                try
+                                {
+                                    clonedEnt.TransformBy(blkTransform);
+                                }
+                                catch { }
+
+                                string hStr = srcHandleById[srcId];
+                                string fp = ComputeEntityFingerprint(clonedEnt);
+                                WriteProxyXData(clonedEnt, target.XrefName, target.XrefFilePath, hStr, fp);
+                                unpackedCount++;
+                            }
+                            RestoreLockedLayers(trHost, unlockedHostLayers);
+                            trHost.Commit();
+                        }
+                    }
+                }
+
+                sessions.Add(newSession);
+                SaveSessions(hostDb, sessions);
+            }
+
+            ed.Regen();
+            message = string.Format("已无感展开参照【{0}】（共 {1} 个图元）！现在可像普通图元一样自由编辑，完成后按 Ctrl+S 或点「同步收拢(XTB)」自动回写。", target.XrefName, unpackedCount);
+            ed.WriteMessage("\n★ [XY工具箱] " + message);
+            return true;
+        }
+
+        /// <summary>
+        /// 第二步（XTB / Ctrl+S）：将所有活跃代理会话差分回写到源 DWG 并收拢重载
+        /// </summary>
+        public static bool CommitAndCollapseAll(Document doc, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            Database hostDb = doc.Database;
+            Editor ed = doc.Editor;
+
+            List<XrefProxySession> sessions = LoadSessions(hostDb);
+            if (sessions == null || sessions.Count == 0)
+            {
+                message = "当前图纸没有处于无感展开状态的外部参照。";
+                return false;
+            }
+
+            int totalModified = 0;
+            int totalAdded = 0;
+            int totalDeleted = 0;
+            List<XrefProxySession> remainingSessions = new List<XrefProxySession>();
+            ObjectIdCollection reloadBtrIds = new ObjectIdCollection();
+
+            using (DocumentLock dl = doc.LockDocument())
+            {
+                for (int sIdx = 0; sIdx < sessions.Count; sIdx++)
+                {
+                    XrefProxySession session = sessions[sIdx];
+                    string lockReason;
+                    if (!XrefQuickEditService.CheckXrefWriteLock(session.XrefFilePath, out lockReason))
+                    {
+                        remainingSessions.Add(session);
+                        ed.WriteMessage("\n[XTB 拦截] " + lockReason);
+                        continue;
+                    }
+
+                    // 查找宿主 BlockReference 以获取 BtrId（用于后续恢复显示与重载）
+                    ObjectId xrefRefId = ObjectId.Null;
+                    ObjectId xrefBtrId = ObjectId.Null;
+                    using (Transaction trFind = hostDb.TransactionManager.StartTransaction())
+                    {
+                        if (!string.IsNullOrEmpty(session.XrefRefHandle))
+                        {
+                            ObjectId id;
+                            if (hostDb.TryGetObjectId(ParseHandle(session.XrefRefHandle), out id) && id.IsValid && !id.IsErased)
+                            {
+                                BlockReference br = trFind.GetObject(id, OpenMode.ForRead) as BlockReference;
+                                if (br != null)
+                                {
+                                    xrefRefId = br.ObjectId;
+                                    xrefBtrId = br.BlockTableRecord;
+                                }
+                            }
+                        }
+                        trFind.Commit();
+                    }
+
+                    XrefQuickEditService.BackupXrefFile(session.XrefName, session.XrefFilePath, xrefBtrId, "差分同步并收拢");
+
+                    Matrix3d invTransform = session.ToMatrix3d().Inverse();
+                    HashSet<string> baseLayerSet = new HashSet<string>(session.BaseLayerNames ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+
+                    // 收集当前宿主模型空间属于该会话的实体
+                    Dictionary<string, List<ObjectId>> existingByOriginHandle = new Dictionary<string, List<ObjectId>>(StringComparer.OrdinalIgnoreCase);
+                    Dictionary<ObjectId, bool> modifiedFlag = new Dictionary<ObjectId, bool>();
+                    List<ObjectId> extraNewEntities = new List<ObjectId>();
+                    List<ObjectId> allEntitiesToCleanupFromHost = new List<ObjectId>();
+
+                    using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
+                    {
+                        BlockTable hbt = (BlockTable)trHost.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
+                        BlockTableRecord hMs = (BlockTableRecord)trHost.GetObject(hbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+                        foreach (ObjectId eid in hMs)
+                        {
+                            Entity ent = trHost.GetObject(eid, OpenMode.ForRead) as Entity;
+                            if (ent == null || ent.IsErased || eid == xrefRefId) continue;
+
+                            string xName, xPath, originH, oldFp;
+                            if (TryReadProxyXData(ent, out xName, out xPath, out originH, out oldFp))
+                            {
+                                if (!xPath.Equals(session.XrefFilePath, StringComparison.OrdinalIgnoreCase)) continue;
+
+                                allEntitiesToCleanupFromHost.Add(eid);
+                                if (!existingByOriginHandle.ContainsKey(originH))
+                                {
+                                    existingByOriginHandle[originH] = new List<ObjectId>();
+                                }
+                                existingByOriginHandle[originH].Add(eid);
+
+                                string newFp = ComputeEntityFingerprint(ent);
+                                modifiedFlag[eid] = !string.Equals(oldFp, newFp, StringComparison.Ordinal);
+                            }
+                            else
+                            {
+                                // 无 XData 的新增图元：仅当绘制在源参照业务图层（非 0 / Defpoints）或带有 Xref| 前缀层时，自动归入底图
+                                string lay = ent.Layer ?? string.Empty;
+                                string cleanLay = lay;
+                                int pipe = cleanLay.LastIndexOf('|');
+                                bool hasXrefPrefix = false;
+                                if (pipe > 0 && pipe < cleanLay.Length - 1)
+                                {
+                                    string prefix = cleanLay.Substring(0, pipe);
+                                    if (prefix.Equals(session.XrefName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        hasXrefPrefix = true;
+                                        cleanLay = cleanLay.Substring(pipe + 1);
+                                    }
+                                }
+
+                                bool isXrefBusinessLayer = !cleanLay.Equals("0", StringComparison.OrdinalIgnoreCase)
+                                    && !cleanLay.Equals("Defpoints", StringComparison.OrdinalIgnoreCase)
+                                    && baseLayerSet.Contains(cleanLay);
+
+                                if (hasXrefPrefix || isXrefBusinessLayer)
+                                {
+                                    extraNewEntities.Add(eid);
+                                    allEntitiesToCleanupFromHost.Add(eid);
+                                }
+                            }
+                        }
+                        trHost.Commit();
+                    }
+
+                    // 计算需要删除、替换修改、新增的清单
+                    List<string> handlesToDeleteInXref = new List<string>();
+                    ObjectIdCollection idsToCloneToXref = new ObjectIdCollection();
+                    List<string> replaceOldHandles = new List<string>();
+
+                    for (int hIdx = 0; hIdx < session.OriginalHandles.Count; hIdx++)
+                    {
+                        string origH = session.OriginalHandles[hIdx];
+                        if (!existingByOriginHandle.ContainsKey(origH))
+                        {
+                            handlesToDeleteInXref.Add(origH);
+                        }
+                        else
+                        {
+                            List<ObjectId> matches = existingByOriginHandle[origH];
+                            // 第 1 个匹配项：若指纹变化则替换，否则跳过不动（保留源 Handle）
+                            ObjectId firstId = matches[0];
+                            if (modifiedFlag.ContainsKey(firstId) && modifiedFlag[firstId])
+                            {
+                                idsToCloneToXref.Add(firstId);
+                                replaceOldHandles.Add(origH);
+                                totalModified++;
+                            }
+                            // 同一 Handle 多出的克隆/分裂副本：作为新增写入
+                            for (int m = 1; m < matches.Count; m++)
+                            {
+                                idsToCloneToXref.Add(matches[m]);
+                                totalAdded++;
+                            }
+                        }
+                    }
+
+                    for (int n = 0; n < extraNewEntities.Count; n++)
+                    {
+                        idsToCloneToXref.Add(extraNewEntities[n]);
+                        totalAdded++;
+                    }
+
+                    bool hasAnyChanges = handlesToDeleteInXref.Count > 0 || idsToCloneToXref.Count > 0;
+                    if (hasAnyChanges)
+                    {
+                        using (Database xrefDb = new Database(false, true))
+                        {
+                            xrefDb.ReadDwgFile(session.XrefFilePath, FileShare.ReadWrite, true, "");
+                            xrefDb.CloseInput(true);
+
+                            ObjectId xrefMsId;
+                            using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
+                            {
+                                BlockTable xbt = (BlockTable)trX.GetObject(xrefDb.BlockTableId, OpenMode.ForRead);
+                                xrefMsId = xbt[BlockTableRecord.ModelSpace];
+                                trX.Commit();
+                            }
+
+                            IdMapping idMap = new IdMapping();
+                            if (idsToCloneToXref.Count > 0)
+                            {
+                                hostDb.WblockCloneObjects(idsToCloneToXref, xrefMsId, idMap, DuplicateRecordCloning.Ignore, false);
+                            }
+
+                            using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
+                            {
+                                List<ObjectId> unlockedXrefLayers = new List<ObjectId>();
+                                LayerTable xlt = (LayerTable)trX.GetObject(xrefDb.LayerTableId, OpenMode.ForRead);
+
+                                // 变换新克隆的图元并剥离 XData 与 Xref| 前缀
+                                foreach (ObjectId srcId in idsToCloneToXref)
+                                {
+                                    if (!idMap.Contains(srcId)) continue;
+                                    IdPair pair = idMap[srcId];
+                                    if (pair == null || !pair.IsCloned || pair.Value == ObjectId.Null) continue;
+
+                                    Entity ent = trX.GetObject(pair.Value, OpenMode.ForRead) as Entity;
+                                    if (ent == null) continue;
+
+                                    UnlockEntityLayerIfNeeded(trX, ent, unlockedXrefLayers);
+                                    ent.UpgradeOpen();
+
+                                    try { ent.TransformBy(invTransform); } catch { }
+
+                                    try
+                                    {
+                                        string curLay = ent.Layer;
+                                        int pIdx = curLay.LastIndexOf('|');
+                                        if (pIdx >= 0 && pIdx < curLay.Length - 1)
+                                        {
+                                            string clean = curLay.Substring(pIdx + 1);
+                                            if (xlt.Has(clean)) ent.Layer = clean;
+                                        }
+                                    }
+                                    catch { }
+
+                                    // 清除写入源文件中的代理 XData
+                                    try
+                                    {
+                                        ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, ProxyRegAppName));
+                                    }
+                                    catch { }
+                                }
+
+                                // 删除已被删掉或被替换掉的旧 Handle
+                                for (int d = 0; d < handlesToDeleteInXref.Count; d++)
+                                {
+                                    ObjectId oldId;
+                                    if (xrefDb.TryGetObjectId(ParseHandle(handlesToDeleteInXref[d]), out oldId) && oldId.IsValid && !oldId.IsErased)
+                                    {
+                                        Entity delEnt = trX.GetObject(oldId, OpenMode.ForRead) as Entity;
+                                        if (delEnt != null)
+                                        {
+                                            UnlockEntityLayerIfNeeded(trX, delEnt, unlockedXrefLayers);
+                                            delEnt.UpgradeOpen();
+                                            delEnt.Erase();
+                                            totalDeleted++;
+                                        }
+                                    }
+                                }
+
+                                for (int r = 0; r < replaceOldHandles.Count; r++)
+                                {
+                                    ObjectId oldId;
+                                    if (xrefDb.TryGetObjectId(ParseHandle(replaceOldHandles[r]), out oldId) && oldId.IsValid && !oldId.IsErased)
+                                    {
+                                        Entity repEnt = trX.GetObject(oldId, OpenMode.ForRead) as Entity;
+                                        if (repEnt != null)
+                                        {
+                                            UnlockEntityLayerIfNeeded(trX, repEnt, unlockedXrefLayers);
+                                            repEnt.UpgradeOpen();
+                                            repEnt.Erase();
+                                        }
+                                    }
+                                }
+
+                                RestoreLockedLayers(trX, unlockedXrefLayers);
+                                trX.Commit();
+                            }
+
+                            DwgVersion saveVer = DwgVersion.Current;
+                            try { saveVer = xrefDb.OriginalFileVersion; } catch { }
+                            xrefDb.SaveAs(session.XrefFilePath, saveVer);
+                        }
+                    }
+
+                    // 清理宿主图上的临时展开图元，恢复原 BlockReference 显示
+                    using (Transaction trClean = hostDb.TransactionManager.StartTransaction())
+                    {
+                        List<ObjectId> unlockedLayers = new List<ObjectId>();
+                        for (int c = 0; c < allEntitiesToCleanupFromHost.Count; c++)
+                        {
+                            ObjectId cid = allEntitiesToCleanupFromHost[c];
+                            if (cid.IsValid && !cid.IsErased)
+                            {
+                                Entity cent = trClean.GetObject(cid, OpenMode.ForRead) as Entity;
+                                if (cent != null)
+                                {
+                                    UnlockEntityLayerIfNeeded(trClean, cent, unlockedLayers);
+                                    cent.UpgradeOpen();
+                                    cent.Erase();
+                                }
+                            }
+                        }
+
+                        if (xrefRefId != ObjectId.Null && xrefRefId.IsValid && !xrefRefId.IsErased)
+                        {
+                            BlockReference br = trClean.GetObject(xrefRefId, OpenMode.ForRead) as BlockReference;
+                            if (br != null)
+                            {
+                                UnlockEntityLayerIfNeeded(trClean, br, unlockedLayers);
+                                br.UpgradeOpen();
+                                br.Visible = true;
+                                br.RecordGraphicsModified(true);
+                            }
+                        }
+                        RestoreLockedLayers(trClean, unlockedLayers);
+                        trClean.Commit();
+                    }
+
+                    if (hasAnyChanges && xrefBtrId != ObjectId.Null && !reloadBtrIds.Contains(xrefBtrId))
+                    {
+                        reloadBtrIds.Add(xrefBtrId);
+                    }
+                }
+
+                SaveSessions(hostDb, remainingSessions);
+
+                if (reloadBtrIds.Count > 0)
+                {
+                    XrefQuickEditService.EnsureVisRetain();
+                    hostDb.ReloadXrefs(reloadBtrIds);
+                }
+            }
+
+            XrefQuickEditService.ForceRefreshXrefDisplay(doc, true);
+            if (totalModified == 0 && totalAdded == 0 && totalDeleted == 0)
+            {
+                LastSyncSummary = string.Format("{0:HH:mm:ss} 已还原参照（未检测到有效改动）", DateTime.Now);
+                message = "已还原外部参照显示（未检测到可写回底图的改动；若画在了0层或当前专业图层，图元已留在当前图纸）。";
+            }
+            else
+            {
+                LastSyncSummary = string.Format("{0:HH:mm:ss} 已写回底图: 改{1} 增{2} 删{3}", DateTime.Now, totalModified, totalAdded, totalDeleted);
+                message = string.Format(
+                    "已写回底图文件并重载！修改 {0} 个、新增 {1} 个、删除 {2} 个（未改动图元保持原 Handle）。",
+                    totalModified, totalAdded, totalDeleted);
+            }
+            ed.WriteMessage("\n★ [外参快改] " + message);
+            return remainingSessions.Count == 0;
+        }
+
+        /// <summary>
+        /// 第三步（XFQ）：放弃本次展开修改，清空临时展开图元并还原外部参照显示（支持字典丢失时的强力兜底恢复）
+        /// </summary>
+        public static bool DiscardAllProxyEdits(Document doc, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            Database hostDb = doc.Database;
+            List<XrefProxySession> sessions = LoadSessions(hostDb);
+            HashSet<string> sessionPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (sessions != null)
+            {
+                for (int i = 0; i < sessions.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(sessions[i].XrefFilePath))
+                    {
+                        sessionPaths.Add(sessions[i].XrefFilePath);
+                    }
+                }
+            }
+
+            int cleanedEntCount = 0;
+            int overlapCleanedCount = 0;
+            int restoredXrefCount = 0;
+
+            using (DocumentLock dl = doc.LockDocument())
+            {
+                using (Transaction tr = hostDb.TransactionManager.StartTransaction())
+                {
+                    List<ObjectId> unlockedLayers = new List<ObjectId>();
+                    BlockTable hbt = (BlockTable)tr.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
+                    BlockTableRecord hMs = (BlockTableRecord)tr.GetObject(hbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+                    // 收集场景中所有外部参照块引用的内部图元几何特征（按类型分桶 + 数值容差比对，避免 F1 字符串边界舍入漏检）
+                    Dictionary<string, List<double[]>> xrefBoxesByType = new Dictionary<string, List<double[]>>(StringComparer.OrdinalIgnoreCase);
+                    Dictionary<string, List<Point3d>> xrefBlockPtsByName = new Dictionary<string, List<Point3d>>(StringComparer.OrdinalIgnoreCase);
+                    HashSet<string> xrefLayerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (ObjectId eid in hMs)
+                    {
+                        Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
+                        if (ent == null || ent.IsErased) continue;
+
+                        // 1. 清除所有带代理 XData 的展开图元
+                        string xName, xPath, origH, fp;
+                        if (TryReadProxyXData(ent, out xName, out xPath, out origH, out fp))
+                        {
+                            if (sessionPaths.Count == 0 || string.IsNullOrEmpty(xPath) || sessionPaths.Contains(xPath))
+                            {
+                                UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
+                                ent.UpgradeOpen();
+                                ent.Erase();
+                                cleanedEntCount++;
+                                continue;
+                            }
+                        }
+
+                        // 2. 兜底恢复所有被隐藏的外部参照 BlockReference 显示，并收集其内部图元特征
+                        BlockReference br = ent as BlockReference;
+                        if (br != null)
+                        {
+                            BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                            if (btr != null && btr.IsFromExternalReference)
+                            {
+                                if (!br.Visible)
+                                {
+                                    UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
+                                    br.UpgradeOpen();
+                                    br.Visible = true;
+                                    restoredXrefCount++;
+                                }
+
+                                Matrix3d xform = br.BlockTransform;
+                                foreach (ObjectId xEid in btr)
+                                {
+                                    Entity xEnt = tr.GetObject(xEid, OpenMode.ForRead) as Entity;
+                                    if (xEnt == null || xEnt.IsErased) continue;
+                                    string cleanLay = xEnt.Layer ?? string.Empty;
+                                    int pIdx = cleanLay.LastIndexOf('|');
+                                    if (pIdx >= 0 && pIdx < cleanLay.Length - 1) cleanLay = cleanLay.Substring(pIdx + 1);
+                                    xrefLayerNames.Add(cleanLay);
+
+                                    BlockReference subBr = xEnt as BlockReference;
+                                    if (subBr != null)
+                                    {
+                                        string subName = subBr.Name ?? string.Empty;
+                                        int sp = subName.LastIndexOf('|');
+                                        if (sp >= 0 && sp < subName.Length - 1) subName = subName.Substring(sp + 1);
+                                        Point3d wPos = subBr.Position.TransformBy(xform);
+                                        if (!xrefBlockPtsByName.ContainsKey(subName)) xrefBlockPtsByName[subName] = new List<Point3d>();
+                                        xrefBlockPtsByName[subName].Add(wPos);
+                                        continue;
+                                    }
+
+                                    try
+                                    {
+                                        Extents3d ext = xEnt.GeometricExtents;
+                                        Point3d p1 = ext.MinPoint.TransformBy(xform);
+                                        Point3d p2 = ext.MaxPoint.TransformBy(xform);
+                                        double[] box = new double[]
+                                        {
+                                            Math.Min(p1.X, p2.X),
+                                            Math.Min(p1.Y, p2.Y),
+                                            Math.Max(p1.X, p2.X),
+                                            Math.Max(p1.Y, p2.Y)
+                                        };
+                                        string tKey = xEnt.GetType().Name + "|" + cleanLay;
+                                        if (!xrefBoxesByType.ContainsKey(tKey)) xrefBoxesByType[tKey] = new List<double[]>();
+                                        xrefBoxesByType[tKey].Add(box);
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. 几何重合数值容差清理（容差 2.0 图形单位，彻底清除丢了 XData 或历史遗留的底图重叠副本）
+                    if (xrefBoxesByType.Count > 0 || xrefBlockPtsByName.Count > 0)
+                    {
+                        const double tol = 2.0;
+                        foreach (ObjectId eid in hMs)
+                        {
+                            Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
+                            if (ent == null || ent.IsErased) continue;
+
+                            BlockReference testBr = ent as BlockReference;
+                            if (testBr != null)
+                            {
+                                BlockTableRecord testBtr = tr.GetObject(testBr.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                                if (testBtr != null && testBtr.IsFromExternalReference) continue;
+
+                                string bName = testBr.Name ?? string.Empty;
+                                int bp = bName.LastIndexOf('|');
+                                if (bp >= 0 && bp < bName.Length - 1) bName = bName.Substring(bp + 1);
+
+                                List<Point3d> pts;
+                                if (xrefBlockPtsByName.TryGetValue(bName, out pts))
+                                {
+                                    Point3d pos = testBr.Position;
+                                    bool matched = false;
+                                    for (int k = 0; k < pts.Count; k++)
+                                    {
+                                        if (Math.Abs(pos.X - pts[k].X) <= tol && Math.Abs(pos.Y - pts[k].Y) <= tol)
+                                        {
+                                            matched = true;
+                                            break;
+                                        }
+                                    }
+                                    if (matched)
+                                    {
+                                        UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
+                                        ent.UpgradeOpen();
+                                        ent.Erase();
+                                        overlapCleanedCount++;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            string lay = ent.Layer ?? string.Empty;
+                            int pIdx = lay.LastIndexOf('|');
+                            if (pIdx >= 0 && pIdx < lay.Length - 1) lay = lay.Substring(pIdx + 1);
+                            if (!xrefLayerNames.Contains(lay)) continue;
+
+                            string tKey = ent.GetType().Name + "|" + lay;
+                            List<double[]> boxes;
+                            if (!xrefBoxesByType.TryGetValue(tKey, out boxes)) continue;
+
+                            try
+                            {
+                                Extents3d ext = ent.GeometricExtents;
+                                double minX = ext.MinPoint.X;
+                                double minY = ext.MinPoint.Y;
+                                double maxX = ext.MaxPoint.X;
+                                double maxY = ext.MaxPoint.Y;
+                                bool matched = false;
+                                for (int k = 0; k < boxes.Count; k++)
+                                {
+                                    double[] b = boxes[k];
+                                    if (Math.Abs(minX - b[0]) <= tol && Math.Abs(minY - b[1]) <= tol
+                                        && Math.Abs(maxX - b[2]) <= tol && Math.Abs(maxY - b[3]) <= tol)
+                                    {
+                                        matched = true;
+                                        break;
+                                    }
+                                }
+                                if (matched)
+                                {
+                                    UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
+                                    ent.UpgradeOpen();
+                                    ent.Erase();
+                                    overlapCleanedCount++;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+
+                    // 同时按会话句柄精准确保隐藏的参照可见
+                    if (sessions != null)
+                    {
+                        for (int i = 0; i < sessions.Count; i++)
+                        {
+                            if (!string.IsNullOrEmpty(sessions[i].XrefRefHandle))
+                            {
+                                ObjectId id;
+                                if (hostDb.TryGetObjectId(ParseHandle(sessions[i].XrefRefHandle), out id) && id.IsValid && !id.IsErased)
+                                {
+                                    BlockReference br = tr.GetObject(id, OpenMode.ForRead) as BlockReference;
+                                    if (br != null && !br.Visible)
+                                    {
+                                        UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
+                                        br.UpgradeOpen();
+                                        br.Visible = true;
+                                        restoredXrefCount++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RestoreLockedLayers(tr, unlockedLayers);
+                    tr.Commit();
+                }
+
+                SaveSessions(hostDb, new List<XrefProxySession>());
+            }
+
+            XrefQuickEditService.ForceRefreshXrefDisplay(doc, true);
+            int totalCleaned = cleanedEntCount + overlapCleanedCount;
+            if (totalCleaned == 0 && restoredXrefCount == 0)
+            {
+                message = "未检测到隐藏的外部参照或残留重合图元。";
+                return false;
+            }
+
+            message = string.Format(
+                "已清理 {0} 个残留图元（标记 {1} + 重合 {2}），并恢复 {3} 个外部参照显示（支持 Ctrl+Z 撤回）。",
+                totalCleaned, cleanedEntCount, overlapCleanedCount, restoredXrefCount);
+            doc.Editor.WriteMessage("\n★ [外参快改] " + message);
+            return true;
+        }
+    }
+}
