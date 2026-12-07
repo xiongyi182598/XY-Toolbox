@@ -16,11 +16,13 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
     public class XrefProxySession
     {
         public string XrefRefHandle { get; set; }
+        public string OwnerSpaceHandle { get; set; }
         public string XrefName { get; set; }
         public string XrefFilePath { get; set; }
         public double[] MatrixValues { get; set; }
         public List<string> BaseLayerNames { get; set; }
         public List<string> OriginalHandles { get; set; }
+        public long PostUnpackMaxHandle { get; set; }
         public DateTime StartedAt { get; set; }
 
         public XrefProxySession()
@@ -52,6 +54,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
         private static bool _saveHookAttached = false;
         public static bool AutoSyncOnSave = false;
+        public static bool IncludeAllNewEntitiesInSession = true;
         private static bool _isSyncingNow = false;
         public static string LastSyncSummary = string.Empty;
 
@@ -463,6 +466,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             using (DocumentLock dl = doc.LockDocument())
             {
                 Matrix3d blkTransform = Matrix3d.Identity;
+                ObjectId hostSpaceId = hostDb.CurrentSpaceId;
                 using (Transaction tr = hostDb.TransactionManager.StartTransaction())
                 {
                     BlockReference br = tr.GetObject(target.XrefRefId, OpenMode.ForRead) as BlockReference;
@@ -477,6 +481,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     br.UpgradeOpen();
 
                     newSession.XrefRefHandle = br.Handle.ToString();
+                    hostSpaceId = br.OwnerId;
+                    newSession.OwnerSpaceHandle = hostSpaceId.Handle.ToString();
                     blkTransform = br.BlockTransform;
                     newSession.FromMatrix3d(blkTransform);
                     br.Visible = false;
@@ -525,16 +531,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
                     if (srcIds.Count > 0)
                     {
-                        ObjectId hostMsId;
-                        using (Transaction trMs = hostDb.TransactionManager.StartTransaction())
-                        {
-                            BlockTable hbt = (BlockTable)trMs.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
-                            hostMsId = hbt[BlockTableRecord.ModelSpace];
-                            trMs.Commit();
-                        }
-
                         IdMapping idMap = new IdMapping();
-                        xrefDb.WblockCloneObjects(srcIds, hostMsId, idMap, DuplicateRecordCloning.Ignore, false);
+                        xrefDb.WblockCloneObjects(srcIds, hostSpaceId, idMap, DuplicateRecordCloning.Ignore, false);
 
                         using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
                         {
@@ -567,6 +565,12 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         }
                     }
                 }
+
+                try
+                {
+                    newSession.PostUnpackMaxHandle = hostDb.Handseed.Value - 1;
+                }
+                catch { }
 
                 sessions.Add(newSession);
                 SaveSessions(hostDb, sessions);
@@ -615,9 +619,10 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         continue;
                     }
 
-                    // 查找宿主 BlockReference 以获取 BtrId（用于后续恢复显示与重载）
+                    // 查找宿主 BlockReference 以获取 BtrId 与所在空间（兼容模型空间和布局图纸空间）
                     ObjectId xrefRefId = ObjectId.Null;
                     ObjectId xrefBtrId = ObjectId.Null;
+                    ObjectId hostSpaceId = ObjectId.Null;
                     using (Transaction trFind = hostDb.TransactionManager.StartTransaction())
                     {
                         if (!string.IsNullOrEmpty(session.XrefRefHandle))
@@ -630,8 +635,22 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 {
                                     xrefRefId = br.ObjectId;
                                     xrefBtrId = br.BlockTableRecord;
+                                    hostSpaceId = br.OwnerId;
                                 }
                             }
+                        }
+                        if (hostSpaceId == ObjectId.Null && !string.IsNullOrEmpty(session.OwnerSpaceHandle))
+                        {
+                            ObjectId spId;
+                            if (hostDb.TryGetObjectId(ParseHandle(session.OwnerSpaceHandle), out spId) && spId.IsValid && !spId.IsErased)
+                            {
+                                hostSpaceId = spId;
+                            }
+                        }
+                        if (hostSpaceId == ObjectId.Null)
+                        {
+                            BlockTable hbt = (BlockTable)trFind.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
+                            hostSpaceId = hbt[BlockTableRecord.ModelSpace];
                         }
                         trFind.Commit();
                     }
@@ -649,8 +668,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
                     using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
                     {
-                        BlockTable hbt = (BlockTable)trHost.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
-                        BlockTableRecord hMs = (BlockTableRecord)trHost.GetObject(hbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                        BlockTableRecord hMs = (BlockTableRecord)trHost.GetObject(hostSpaceId, OpenMode.ForRead);
 
                         foreach (ObjectId eid in hMs)
                         {
@@ -674,7 +692,19 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                             }
                             else
                             {
-                                // 无 XData 的新增图元：仅当绘制在源参照业务图层（非 0 / Defpoints）或带有 Xref| 前缀层时，自动归入底图
+                                // 跳过其他外部参照块引用自身
+                                BlockReference testXrefBr = ent as BlockReference;
+                                if (testXrefBr != null)
+                                {
+                                    BlockTableRecord testXrefBtr = trHost.GetObject(testXrefBr.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                                    if (testXrefBtr != null && testXrefBtr.IsFromExternalReference) continue;
+                                }
+
+                                // 1. 按 Handle 水位线判定：解开底图之后、保存还原之前新画/新复制/新粘贴的全部图元（含 0 层与自定义层）
+                                bool isCreatedDuringProxySession = (session.PostUnpackMaxHandle > 0)
+                                    && (ent.Handle.Value > session.PostUnpackMaxHandle);
+
+                                // 2. 按图层归属判定：带有 Xref| 前缀层或源参照业务图层（非 0 / Defpoints）
                                 string lay = ent.Layer ?? string.Empty;
                                 string cleanLay = lay;
                                 int pipe = cleanLay.LastIndexOf('|');
@@ -693,7 +723,9 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                     && !cleanLay.Equals("Defpoints", StringComparison.OrdinalIgnoreCase)
                                     && baseLayerSet.Contains(cleanLay);
 
-                                if (hasXrefPrefix || isXrefBusinessLayer)
+                                if ((IncludeAllNewEntitiesInSession && isCreatedDuringProxySession)
+                                    || hasXrefPrefix
+                                    || isXrefBusinessLayer)
                                 {
                                     extraNewEntities.Add(eid);
                                     allEntitiesToCleanupFromHost.Add(eid);
@@ -943,86 +975,111 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 {
                     List<ObjectId> unlockedLayers = new List<ObjectId>();
                     BlockTable hbt = (BlockTable)tr.GetObject(hostDb.BlockTableId, OpenMode.ForRead);
-                    BlockTableRecord hMs = (BlockTableRecord)tr.GetObject(hbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+                    List<ObjectId> spaceIdsToScan = new List<ObjectId>();
+                    spaceIdsToScan.Add(hbt[BlockTableRecord.ModelSpace]);
+                    if (hostDb.CurrentSpaceId != ObjectId.Null && !spaceIdsToScan.Contains(hostDb.CurrentSpaceId))
+                    {
+                        spaceIdsToScan.Add(hostDb.CurrentSpaceId);
+                    }
+                    if (sessions != null)
+                    {
+                        for (int i = 0; i < sessions.Count; i++)
+                        {
+                            if (!string.IsNullOrEmpty(sessions[i].OwnerSpaceHandle))
+                            {
+                                ObjectId spId;
+                                if (hostDb.TryGetObjectId(ParseHandle(sessions[i].OwnerSpaceHandle), out spId) && spId.IsValid && !spaceIdsToScan.Contains(spId))
+                                {
+                                    spaceIdsToScan.Add(spId);
+                                }
+                            }
+                        }
+                    }
 
                     // 收集场景中所有外部参照块引用的内部图元几何特征（按类型分桶 + 数值容差比对，避免 F1 字符串边界舍入漏检）
                     Dictionary<string, List<double[]>> xrefBoxesByType = new Dictionary<string, List<double[]>>(StringComparer.OrdinalIgnoreCase);
                     Dictionary<string, List<Point3d>> xrefBlockPtsByName = new Dictionary<string, List<Point3d>>(StringComparer.OrdinalIgnoreCase);
                     HashSet<string> xrefLayerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                    foreach (ObjectId eid in hMs)
+                    for (int sIdx = 0; sIdx < spaceIdsToScan.Count; sIdx++)
                     {
-                        Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
-                        if (ent == null || ent.IsErased) continue;
+                        BlockTableRecord hMs = tr.GetObject(spaceIdsToScan[sIdx], OpenMode.ForRead) as BlockTableRecord;
+                        if (hMs == null) continue;
 
-                        // 1. 清除所有带代理 XData 的展开图元
-                        string xName, xPath, origH, fp;
-                        if (TryReadProxyXData(ent, out xName, out xPath, out origH, out fp))
+                        foreach (ObjectId eid in hMs)
                         {
-                            if (sessionPaths.Count == 0 || string.IsNullOrEmpty(xPath) || sessionPaths.Contains(xPath))
-                            {
-                                UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
-                                ent.UpgradeOpen();
-                                ent.Erase();
-                                cleanedEntCount++;
-                                continue;
-                            }
-                        }
+                            Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
+                            if (ent == null || ent.IsErased) continue;
 
-                        // 2. 兜底恢复所有被隐藏的外部参照 BlockReference 显示，并收集其内部图元特征
-                        BlockReference br = ent as BlockReference;
-                        if (br != null)
-                        {
-                            BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
-                            if (btr != null && btr.IsFromExternalReference)
+                            // 1. 清除所有带代理 XData 的展开图元
+                            string xName, xPath, origH, fp;
+                            if (TryReadProxyXData(ent, out xName, out xPath, out origH, out fp))
                             {
-                                if (!br.Visible)
+                                if (sessionPaths.Count == 0 || string.IsNullOrEmpty(xPath) || sessionPaths.Contains(xPath))
                                 {
-                                    UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
-                                    br.UpgradeOpen();
-                                    br.Visible = true;
-                                    restoredXrefCount++;
+                                    UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
+                                    ent.UpgradeOpen();
+                                    ent.Erase();
+                                    cleanedEntCount++;
+                                    continue;
                                 }
+                            }
 
-                                Matrix3d xform = br.BlockTransform;
-                                foreach (ObjectId xEid in btr)
+                            // 2. 兜底恢复所有被隐藏的外部参照 BlockReference 显示，并收集其内部图元特征
+                            BlockReference br = ent as BlockReference;
+                            if (br != null)
+                            {
+                                BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                                if (btr != null && btr.IsFromExternalReference)
                                 {
-                                    Entity xEnt = tr.GetObject(xEid, OpenMode.ForRead) as Entity;
-                                    if (xEnt == null || xEnt.IsErased) continue;
-                                    string cleanLay = xEnt.Layer ?? string.Empty;
-                                    int pIdx = cleanLay.LastIndexOf('|');
-                                    if (pIdx >= 0 && pIdx < cleanLay.Length - 1) cleanLay = cleanLay.Substring(pIdx + 1);
-                                    xrefLayerNames.Add(cleanLay);
-
-                                    BlockReference subBr = xEnt as BlockReference;
-                                    if (subBr != null)
+                                    if (!br.Visible)
                                     {
-                                        string subName = subBr.Name ?? string.Empty;
-                                        int sp = subName.LastIndexOf('|');
-                                        if (sp >= 0 && sp < subName.Length - 1) subName = subName.Substring(sp + 1);
-                                        Point3d wPos = subBr.Position.TransformBy(xform);
-                                        if (!xrefBlockPtsByName.ContainsKey(subName)) xrefBlockPtsByName[subName] = new List<Point3d>();
-                                        xrefBlockPtsByName[subName].Add(wPos);
-                                        continue;
+                                        UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
+                                        br.UpgradeOpen();
+                                        br.Visible = true;
+                                        restoredXrefCount++;
                                     }
 
-                                    try
+                                    Matrix3d xform = br.BlockTransform;
+                                    foreach (ObjectId xEid in btr)
                                     {
-                                        Extents3d ext = xEnt.GeometricExtents;
-                                        Point3d p1 = ext.MinPoint.TransformBy(xform);
-                                        Point3d p2 = ext.MaxPoint.TransformBy(xform);
-                                        double[] box = new double[]
+                                        Entity xEnt = tr.GetObject(xEid, OpenMode.ForRead) as Entity;
+                                        if (xEnt == null || xEnt.IsErased) continue;
+                                        string cleanLay = xEnt.Layer ?? string.Empty;
+                                        int pIdx = cleanLay.LastIndexOf('|');
+                                        if (pIdx >= 0 && pIdx < cleanLay.Length - 1) cleanLay = cleanLay.Substring(pIdx + 1);
+                                        xrefLayerNames.Add(cleanLay);
+
+                                        BlockReference subBr = xEnt as BlockReference;
+                                        if (subBr != null)
                                         {
-                                            Math.Min(p1.X, p2.X),
-                                            Math.Min(p1.Y, p2.Y),
-                                            Math.Max(p1.X, p2.X),
-                                            Math.Max(p1.Y, p2.Y)
-                                        };
-                                        string tKey = xEnt.GetType().Name + "|" + cleanLay;
-                                        if (!xrefBoxesByType.ContainsKey(tKey)) xrefBoxesByType[tKey] = new List<double[]>();
-                                        xrefBoxesByType[tKey].Add(box);
+                                            string subName = subBr.Name ?? string.Empty;
+                                            int sp = subName.LastIndexOf('|');
+                                            if (sp >= 0 && sp < subName.Length - 1) subName = subName.Substring(sp + 1);
+                                            Point3d wPos = subBr.Position.TransformBy(xform);
+                                            if (!xrefBlockPtsByName.ContainsKey(subName)) xrefBlockPtsByName[subName] = new List<Point3d>();
+                                            xrefBlockPtsByName[subName].Add(wPos);
+                                            continue;
+                                        }
+
+                                        try
+                                        {
+                                            Extents3d ext = xEnt.GeometricExtents;
+                                            Point3d p1 = ext.MinPoint.TransformBy(xform);
+                                            Point3d p2 = ext.MaxPoint.TransformBy(xform);
+                                            double[] box = new double[]
+                                            {
+                                                Math.Min(p1.X, p2.X),
+                                                Math.Min(p1.Y, p2.Y),
+                                                Math.Max(p1.X, p2.X),
+                                                Math.Max(p1.Y, p2.Y)
+                                            };
+                                            string tKey = xEnt.GetType().Name + "|" + cleanLay;
+                                            if (!xrefBoxesByType.ContainsKey(tKey)) xrefBoxesByType[tKey] = new List<double[]>();
+                                            xrefBoxesByType[tKey].Add(box);
+                                        }
+                                        catch { }
                                     }
-                                    catch { }
                                 }
                             }
                         }
@@ -1032,29 +1089,72 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     if (xrefBoxesByType.Count > 0 || xrefBlockPtsByName.Count > 0)
                     {
                         const double tol = 2.0;
-                        foreach (ObjectId eid in hMs)
+                        for (int sIdx = 0; sIdx < spaceIdsToScan.Count; sIdx++)
                         {
-                            Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
-                            if (ent == null || ent.IsErased) continue;
+                            BlockTableRecord hMs = tr.GetObject(spaceIdsToScan[sIdx], OpenMode.ForRead) as BlockTableRecord;
+                            if (hMs == null) continue;
 
-                            BlockReference testBr = ent as BlockReference;
-                            if (testBr != null)
+                            foreach (ObjectId eid in hMs)
                             {
-                                BlockTableRecord testBtr = tr.GetObject(testBr.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
-                                if (testBtr != null && testBtr.IsFromExternalReference) continue;
+                                Entity ent = tr.GetObject(eid, OpenMode.ForRead) as Entity;
+                                if (ent == null || ent.IsErased) continue;
 
-                                string bName = testBr.Name ?? string.Empty;
-                                int bp = bName.LastIndexOf('|');
-                                if (bp >= 0 && bp < bName.Length - 1) bName = bName.Substring(bp + 1);
-
-                                List<Point3d> pts;
-                                if (xrefBlockPtsByName.TryGetValue(bName, out pts))
+                                BlockReference testBr = ent as BlockReference;
+                                if (testBr != null)
                                 {
-                                    Point3d pos = testBr.Position;
-                                    bool matched = false;
-                                    for (int k = 0; k < pts.Count; k++)
+                                    BlockTableRecord testBtr = tr.GetObject(testBr.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                                    if (testBtr != null && testBtr.IsFromExternalReference) continue;
+
+                                    string bName = testBr.Name ?? string.Empty;
+                                    int bp = bName.LastIndexOf('|');
+                                    if (bp >= 0 && bp < bName.Length - 1) bName = bName.Substring(bp + 1);
+
+                                    List<Point3d> pts;
+                                    if (xrefBlockPtsByName.TryGetValue(bName, out pts))
                                     {
-                                        if (Math.Abs(pos.X - pts[k].X) <= tol && Math.Abs(pos.Y - pts[k].Y) <= tol)
+                                        Point3d pos = testBr.Position;
+                                        bool matched = false;
+                                        for (int k = 0; k < pts.Count; k++)
+                                        {
+                                            if (Math.Abs(pos.X - pts[k].X) <= tol && Math.Abs(pos.Y - pts[k].Y) <= tol)
+                                            {
+                                                matched = true;
+                                                break;
+                                            }
+                                        }
+                                        if (matched)
+                                        {
+                                            UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
+                                            ent.UpgradeOpen();
+                                            ent.Erase();
+                                            overlapCleanedCount++;
+                                            continue;
+                                        }
+                                    }
+                                }
+
+                                string lay = ent.Layer ?? string.Empty;
+                                int pIdx = lay.LastIndexOf('|');
+                                if (pIdx >= 0 && pIdx < lay.Length - 1) lay = lay.Substring(pIdx + 1);
+                                if (!xrefLayerNames.Contains(lay)) continue;
+
+                                string tKey = ent.GetType().Name + "|" + lay;
+                                List<double[]> boxes;
+                                if (!xrefBoxesByType.TryGetValue(tKey, out boxes)) continue;
+
+                                try
+                                {
+                                    Extents3d ext = ent.GeometricExtents;
+                                    double minX = ext.MinPoint.X;
+                                    double minY = ext.MinPoint.Y;
+                                    double maxX = ext.MaxPoint.X;
+                                    double maxY = ext.MaxPoint.Y;
+                                    bool matched = false;
+                                    for (int k = 0; k < boxes.Count; k++)
+                                    {
+                                        double[] b = boxes[k];
+                                        if (Math.Abs(minX - b[0]) <= tol && Math.Abs(minY - b[1]) <= tol
+                                            && Math.Abs(maxX - b[2]) <= tol && Math.Abs(maxY - b[3]) <= tol)
                                         {
                                             matched = true;
                                             break;
@@ -1066,47 +1166,10 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                         ent.UpgradeOpen();
                                         ent.Erase();
                                         overlapCleanedCount++;
-                                        continue;
                                     }
                                 }
+                                catch { }
                             }
-
-                            string lay = ent.Layer ?? string.Empty;
-                            int pIdx = lay.LastIndexOf('|');
-                            if (pIdx >= 0 && pIdx < lay.Length - 1) lay = lay.Substring(pIdx + 1);
-                            if (!xrefLayerNames.Contains(lay)) continue;
-
-                            string tKey = ent.GetType().Name + "|" + lay;
-                            List<double[]> boxes;
-                            if (!xrefBoxesByType.TryGetValue(tKey, out boxes)) continue;
-
-                            try
-                            {
-                                Extents3d ext = ent.GeometricExtents;
-                                double minX = ext.MinPoint.X;
-                                double minY = ext.MinPoint.Y;
-                                double maxX = ext.MaxPoint.X;
-                                double maxY = ext.MaxPoint.Y;
-                                bool matched = false;
-                                for (int k = 0; k < boxes.Count; k++)
-                                {
-                                    double[] b = boxes[k];
-                                    if (Math.Abs(minX - b[0]) <= tol && Math.Abs(minY - b[1]) <= tol
-                                        && Math.Abs(maxX - b[2]) <= tol && Math.Abs(maxY - b[3]) <= tol)
-                                    {
-                                        matched = true;
-                                        break;
-                                    }
-                                }
-                                if (matched)
-                                {
-                                    UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
-                                    ent.UpgradeOpen();
-                                    ent.Erase();
-                                    overlapCleanedCount++;
-                                }
-                            }
-                            catch { }
                         }
                     }
 

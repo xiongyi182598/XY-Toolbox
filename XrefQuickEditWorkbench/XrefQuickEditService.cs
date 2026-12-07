@@ -333,12 +333,13 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
         }
 
         /// <summary>
-        /// 若当前图纸只挂载了一个已加载的外部参照，直接返回其信息（免去多选一步）
+        /// 若当前所在空间（模型空间或当前布局）只挂载了一个已加载的外部参照，直接返回其信息（免去多选一步）
         /// </summary>
         public static XrefPickTarget TryGetSingleLoadedXref(Database db)
         {
             if (db == null) return null;
-            List<XrefPickTarget> list = new List<XrefPickTarget>();
+            List<XrefPickTarget> currentSpaceList = new List<XrefPickTarget>();
+            List<XrefPickTarget> allList = new List<XrefPickTarget>();
 
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
@@ -351,16 +352,23 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         ObjectIdCollection refIds = btr.GetBlockReferenceIds(true, false);
                         if (refIds != null && refIds.Count > 0)
                         {
-                            BlockReference br = tr.GetObject(refIds[0], OpenMode.ForRead) as BlockReference;
-                            if (br != null)
+                            for (int i = 0; i < refIds.Count; i++)
                             {
+                                BlockReference br = tr.GetObject(refIds[i], OpenMode.ForRead) as BlockReference;
+                                if (br == null) continue;
+
                                 XrefPickTarget t = new XrefPickTarget();
                                 t.XrefBtrId = btr.ObjectId;
                                 t.XrefRefId = br.ObjectId;
                                 t.XrefName = btr.Name;
                                 t.XrefFilePath = ResolveXrefFullPath(db, btr);
                                 t.CumulativeTransform = br.BlockTransform;
-                                list.Add(t);
+                                allList.Add(t);
+
+                                if (br.OwnerId == db.CurrentSpaceId)
+                                {
+                                    currentSpaceList.Add(t);
+                                }
                             }
                         }
                     }
@@ -368,7 +376,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 tr.Commit();
             }
 
-            return list.Count == 1 ? list[0] : null;
+            if (currentSpaceList.Count == 1) return currentSpaceList[0];
+            return allList.Count == 1 ? allList[0] : null;
         }
 
         /// <summary>
@@ -857,6 +866,22 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 }
                 catch { }
             }
+        }
+
+        /// <summary>
+        /// 通过 AutoCAD 原生文档命令队列重载指定外部参照并重生成，避免在 WinForms 上下文调用 ReloadXrefs 导致黑屏
+        /// </summary>
+        public static void QueueXrefReloadAndRegen(Document doc, string xrefName)
+        {
+            if (doc == null) return;
+            try
+            {
+                string cmd = !string.IsNullOrEmpty(xrefName)
+                    ? string.Format("_.-XREF _R \"{0}\" _.REGENALL ", xrefName)
+                    : "_.-XREF _R * _.REGENALL ";
+                doc.SendStringToExecute(cmd, true, false, false);
+            }
+            catch { }
         }
     }
 }
