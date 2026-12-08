@@ -883,5 +883,392 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             }
             catch { }
         }
+
+        /// <summary>
+        /// 获取当前外部参照淡显度（XDWGFADECTL，范围 -90~90，<=0 表示无淡显即 100% 亮度）
+        /// </summary>
+        public static int GetXrefFadeControl()
+        {
+            try
+            {
+                object val = Application.GetSystemVariable("XDWGFADECTL");
+                if (val != null)
+                {
+                    return Convert.ToInt32(val);
+                }
+            }
+            catch { }
+            return 50;
+        }
+
+        /// <summary>
+        /// 获取当前外部参照直观亮度百分比（10%~100%）
+        /// </summary>
+        public static int GetXrefBrightnessPercent()
+        {
+            int fade = GetXrefFadeControl();
+            if (fade <= 0) return 100;
+            if (fade > 90) fade = 90;
+            return 100 - fade;
+        }
+
+        /// <summary>
+        /// 设置外部参照淡显度（XDWGFADECTL），并刷新视口显示
+        /// </summary>
+        public static bool SetXrefFadeControl(Document doc, int fadeValue, out string message)
+        {
+            message = string.Empty;
+            if (fadeValue < -90) fadeValue = -90;
+            if (fadeValue > 90) fadeValue = 90;
+
+            try
+            {
+                Application.SetSystemVariable("XDWGFADECTL", (short)fadeValue);
+                if (doc != null)
+                {
+                    try { doc.Editor.UpdateScreen(); } catch { }
+                    try { Application.UpdateScreen(); } catch { }
+                }
+                int brightness = fadeValue <= 0 ? 100 : (100 - fadeValue);
+                message = string.Format("参照亮度已调整为 {0}%（XDWGFADECTL={1}）。", brightness, fadeValue);
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                message = "调整参照亮度失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 在常用参照亮度档位间循环切换：100%(原色) -> 70%(微淡) -> 50%(适中) -> 30%(较暗) -> 15%(极暗)
+        /// </summary>
+        public static bool CycleXrefBrightness(Document doc, out string message)
+        {
+            int currentFade = GetXrefFadeControl();
+            int currentBrightness = currentFade <= 0 ? 100 : (100 - currentFade);
+
+            int nextFade;
+            if (currentBrightness >= 95) nextFade = 30;       // 70% 亮度
+            else if (currentBrightness >= 65) nextFade = 50;  // 50% 亮度
+            else if (currentBrightness >= 45) nextFade = 70;  // 30% 亮度
+            else if (currentBrightness >= 25) nextFade = 85;  // 15% 亮度
+            else nextFade = 0;                                // 100% 原色
+
+            return SetXrefFadeControl(doc, nextFade, out message);
+        }
+
+        /// <summary>
+        /// 统计当前图纸中已解析与未解析的外部参照数量
+        /// </summary>
+        public static void GetXrefSummary(Database db, out int resolvedCount, out int unresolvedCount)
+        {
+            resolvedCount = 0;
+            unresolvedCount = 0;
+            if (db == null) return;
+
+            try
+            {
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                    foreach (ObjectId btrId in bt)
+                    {
+                        BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+                        if (btr != null && btr.IsFromExternalReference && !btr.IsDependent)
+                        {
+                            if (btr.IsResolved) resolvedCount++;
+                            else unresolvedCount++;
+                        }
+                    }
+                    tr.Commit();
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 一键解绑（绑定为内部块）当前图纸中的所有已解析外部参照
+        /// </summary>
+        public static bool BindAllXrefs(Document doc, bool insertMode, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            Database db = doc.Database;
+            if (XrefProxyEditEngine.HasActiveProxySession(db))
+            {
+                message = "当前有正在解开编辑的外部参照，请先点击「保存还原」或「放弃还原」后再解绑参照。";
+                return false;
+            }
+
+            ObjectIdCollection resolvedIds = new ObjectIdCollection();
+            List<string> resolvedNames = new List<string>();
+            List<string> unresolvedNames = new List<string>();
+
+            try
+            {
+                using (DocumentLock dl = doc.LockDocument())
+                {
+                    using (Transaction tr = db.TransactionManager.StartTransaction())
+                    {
+                        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                        foreach (ObjectId btrId in bt)
+                        {
+                            BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+                            if (btr != null && btr.IsFromExternalReference && !btr.IsDependent)
+                            {
+                                if (btr.IsResolved)
+                                {
+                                    resolvedIds.Add(btrId);
+                                    resolvedNames.Add(btr.Name);
+                                }
+                                else
+                                {
+                                    unresolvedNames.Add(btr.Name);
+                                }
+                            }
+                        }
+                        tr.Commit();
+                    }
+
+                    if (resolvedIds.Count == 0)
+                    {
+                        if (unresolvedNames.Count > 0)
+                        {
+                            message = string.Format("检测到 {0} 个未加载/路径丢失的外部参照（{1}），无法解绑。",
+                                unresolvedNames.Count, string.Join("、", unresolvedNames.ToArray()));
+                        }
+                        else
+                        {
+                            message = "当前图纸中没有外部参照需要解绑。";
+                        }
+                        return false;
+                    }
+
+                    db.BindXrefs(resolvedIds, insertMode);
+                    ForceRefreshXrefDisplay(doc, true);
+                }
+
+                string modeText = insertMode ? "插入模式（无前缀）" : "绑定模式（保留前缀）";
+                if (unresolvedNames.Count > 0)
+                {
+                    message = string.Format("已成功解绑 {0} 个外部参照（{1}）。\n另有 {2} 个未加载/丢失参照被跳过：{3}",
+                        resolvedNames.Count, modeText, unresolvedNames.Count, string.Join("、", unresolvedNames.ToArray()));
+                }
+                else
+                {
+                    message = string.Format("已一键解绑全部 {0} 个外部参照（{1}）。\n如需撤销可按 Ctrl+Z。",
+                        resolvedNames.Count, modeText);
+                }
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                message = "解绑外部参照失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 一键将当前图纸中的所有外部参照路径转换为相对路径（基于当前图纸所在目录）
+        /// </summary>
+        public static bool ConvertAllXrefsToRelativePath(Document doc, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            Database db = doc.Database;
+            if (XrefProxyEditEngine.HasActiveProxySession(db))
+            {
+                message = "当前有正在解开编辑的外部参照，请先点击「保存还原」或「放弃还原」后再设置相对路径。";
+                return false;
+            }
+
+            string hostFile = db.Filename;
+            if (string.IsNullOrEmpty(hostFile) || !Path.IsPathRooted(hostFile) || !File.Exists(hostFile))
+            {
+                message = "当前图纸尚未保存到本地磁盘，无法计算相对路径。\n请先按 Ctrl+S 保存当前图纸后再试。";
+                return false;
+            }
+
+            string hostDir = Path.GetDirectoryName(Path.GetFullPath(hostFile));
+            if (string.IsNullOrEmpty(hostDir))
+            {
+                message = "无法获取当前图纸所在目录。";
+                return false;
+            }
+
+            int totalXrefs = 0;
+            int updatedCount = 0;
+            int alreadyRelCount = 0;
+            List<string> crossDriveNames = new List<string>();
+            List<string> unresolvedNames = new List<string>();
+
+            try
+            {
+                using (DocumentLock dl = doc.LockDocument())
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                    foreach (ObjectId btrId in bt)
+                    {
+                        BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+                        if (btr == null || !btr.IsFromExternalReference || btr.IsDependent) continue;
+
+                        totalXrefs++;
+                        string rawPath = btr.PathName ?? string.Empty;
+                        string fullTargetPath = ResolveXrefFullPath(btr, rawPath, hostDir);
+
+                        if (string.IsNullOrEmpty(fullTargetPath))
+                        {
+                            unresolvedNames.Add(btr.Name);
+                            continue;
+                        }
+
+                        string relPath;
+                        if (!TryComputeRelativePath(hostDir, fullTargetPath, out relPath))
+                        {
+                            crossDriveNames.Add(btr.Name);
+                            continue;
+                        }
+
+                        string normalizedRaw = rawPath.Replace('/', '\\').Trim();
+                        if (string.Equals(normalizedRaw, relPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            alreadyRelCount++;
+                            continue;
+                        }
+
+                        btr.UpgradeOpen();
+                        btr.PathName = relPath;
+                        updatedCount++;
+                    }
+                    tr.Commit();
+                }
+
+                if (totalXrefs == 0)
+                {
+                    message = "当前图纸中没有外部参照。";
+                    return false;
+                }
+
+                if (updatedCount > 0)
+                {
+                    ForceRefreshXrefDisplay(doc, false);
+                }
+
+                List<string> parts = new List<string>();
+                if (updatedCount > 0)
+                {
+                    parts.Add(string.Format("已成功将 {0} 个外部参照设为相对路径。", updatedCount));
+                }
+                if (alreadyRelCount > 0)
+                {
+                    parts.Add(string.Format("{0} 个参照原本已是相对路径。", alreadyRelCount));
+                }
+                if (crossDriveNames.Count > 0)
+                {
+                    parts.Add(string.Format("{0} 个参照与当前图纸不在同一盘符，无法设为相对路径：{1}",
+                        crossDriveNames.Count, string.Join("、", crossDriveNames.ToArray())));
+                }
+                if (unresolvedNames.Count > 0)
+                {
+                    parts.Add(string.Format("{0} 个参照路径丢失且未解析，已跳过：{1}",
+                        unresolvedNames.Count, string.Join("、", unresolvedNames.ToArray())));
+                }
+                if (updatedCount > 0)
+                {
+                    parts.Add("提示：请按 Ctrl+S 保存图纸以持久化路径修改。");
+                }
+
+                message = string.Join("\n", parts.ToArray());
+                return updatedCount > 0 || alreadyRelCount > 0;
+            }
+            catch (System.Exception ex)
+            {
+                message = "设置相对路径失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        private static string ResolveXrefFullPath(BlockTableRecord btr, string rawPath, string hostDir)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(rawPath))
+                {
+                    if (Path.IsPathRooted(rawPath))
+                    {
+                        return Path.GetFullPath(rawPath);
+                    }
+                    string combined = Path.GetFullPath(Path.Combine(hostDir, rawPath));
+                    if (File.Exists(combined)) return combined;
+                }
+
+                Database xrefDb = btr.GetXrefDatabase(false);
+                if (xrefDb != null && !string.IsNullOrEmpty(xrefDb.Filename) && Path.IsPathRooted(xrefDb.Filename))
+                {
+                    return Path.GetFullPath(xrefDb.Filename);
+                }
+
+                if (!string.IsNullOrEmpty(rawPath) && !Path.IsPathRooted(rawPath))
+                {
+                    return Path.GetFullPath(Path.Combine(hostDir, rawPath));
+                }
+            }
+            catch { }
+            return string.Empty;
+        }
+
+        private static bool TryComputeRelativePath(string baseDir, string targetFilePath, out string relativePath)
+        {
+            relativePath = string.Empty;
+            if (string.IsNullOrEmpty(baseDir) || string.IsNullOrEmpty(targetFilePath)) return false;
+
+            string fullBase = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullTarget = Path.GetFullPath(targetFilePath);
+
+            string rootBase = Path.GetPathRoot(fullBase);
+            string rootTarget = Path.GetPathRoot(fullTarget);
+            if (!string.Equals(rootBase, rootTarget, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string[] baseParts = fullBase.Split(new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            string[] targetParts = fullTarget.Split(new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+
+            int common = 0;
+            int minLen = Math.Min(baseParts.Length, targetParts.Length);
+            while (common < minLen && string.Equals(baseParts[common], targetParts[common], StringComparison.OrdinalIgnoreCase))
+            {
+                common++;
+            }
+
+            if (common == 0) return false;
+
+            List<string> relSegments = new List<string>();
+            int upCount = baseParts.Length - common;
+            if (upCount == 0)
+            {
+                relSegments.Add(".");
+            }
+            else
+            {
+                for (int i = 0; i < upCount; i++)
+                {
+                    relSegments.Add("..");
+                }
+            }
+
+            for (int i = common; i < targetParts.Length; i++)
+            {
+                relSegments.Add(targetParts[i]);
+            }
+
+            relativePath = string.Join("\\", relSegments.ToArray());
+            return true;
+        }
     }
 }

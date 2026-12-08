@@ -37,6 +37,7 @@ namespace XY_Deepening_Toolbox
                 System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(WorkTimeWorkbench.Commands.WorkTimeCommands).TypeHandle);
                 WorkTimeWorkbench.Services.WorkTimeTrackerService.Initialize();
                 Commands.EnsureDocumentShortcutSyncHooked();
+                try { Commands.ExportToolboxCommandsForDynamicIsland(Commands.GetApplicationDirectory()); } catch { }
                 global::XY_Toolbox.XrefQuickEditWorkbench.XrefProxyEditEngine.EnsureSaveHookAttached();
                 try
                 {
@@ -348,7 +349,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 265;
+        public static readonly int CurrentBuildVersion = 276;
 
         public static string GetApplicationDirectory()
         {
@@ -538,6 +539,7 @@ namespace XY_Deepening_Toolbox
                 RefreshPaletteShortcuts();
                 TryForwardToLatest("SyncShortcutsCommand");
                 TryForwardToLatest("EnsureProxySaveHookCommand");
+                try { ExportToolboxCommandsForDynamicIsland(appDir); } catch { }
 
                 ed.WriteMessage("\n========================================================");
                 ed.WriteMessage(string.Format("\n★ [XY工具箱] 程序热重载成功 (XCZ)！当前运行核心: v{0}", Math.Max(CurrentBuildVersion, bestVer)));
@@ -1383,6 +1385,7 @@ namespace XY_Deepening_Toolbox
         // ========================================================
         // 外部参照（XREF）无感快改入口（支持 XCZ 热重载自动转发）
         // ========================================================
+        [CommandMethod("XY_XREFEDIT")]
         public static void ShowXrefQuickEditCommand()
         {
             if (TryForwardToLatest("ShowXrefQuickEditCommand")) return;
@@ -1393,6 +1396,213 @@ namespace XY_Deepening_Toolbox
         {
             if (TryForwardToLatest("EnsureProxySaveHookCommand")) return;
             global::XY_Toolbox.XrefQuickEditWorkbench.XrefProxyEditEngine.EnsureSaveHookAttached();
+        }
+
+        // ========================================================
+        // CAD “灵动岛”全局搜索器入口与一键永久自启开关 (XLD / XLD_AUTO)
+        // ========================================================
+        private static System.Reflection.Assembly FindOrLoadDynamicIslandAssembly(string appDir)
+        {
+            System.Reflection.Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < loaded.Length; i++)
+            {
+                try
+                {
+                    if (string.Equals(loaded[i].GetName().Name, "CadDynamicIsland", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return loaded[i];
+                    }
+                }
+                catch { }
+            }
+
+            string[] candidates = new string[]
+            {
+                System.IO.Path.Combine(appDir, "DynamicIsland", "CadDynamicIsland.dll"),
+                System.IO.Path.Combine(appDir, "CadDynamicIsland", "bin", "Release", "net48", "CadDynamicIsland.dll"),
+                System.IO.Path.Combine(appDir, "CadDynamicIsland.dll")
+            };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (System.IO.File.Exists(candidates[i]))
+                {
+                    try
+                    {
+                        System.Reflection.Assembly asm = System.Reflection.Assembly.LoadFrom(candidates[i]);
+                        if (asm != null)
+                        {
+                            Type entryType = asm.GetType("CadDynamicIsland.PluginEntry");
+                            if (entryType != null)
+                            {
+                                object entry = Activator.CreateInstance(entryType);
+                                System.Reflection.MethodInfo initMethod = entryType.GetMethod("Initialize");
+                                if (initMethod != null) initMethod.Invoke(entry, null);
+                            }
+                            return asm;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return null;
+        }
+
+        public static void ShowDynamicIslandCommand()
+        {
+            if (TryForwardToLatest("ShowDynamicIslandCommand")) return;
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            try
+            {
+                string appDir = GetApplicationDirectory();
+                System.Reflection.Assembly asm = FindOrLoadDynamicIslandAssembly(appDir);
+                if (asm == null)
+                {
+                    System.Windows.Forms.MessageBox.Show(
+                        "未找到 DynamicIsland\\CadDynamicIsland.dll 子插件文件。\n请检查插件目录是否完整或执行 XGX 在线更新补全。",
+                        "CAD 灵动岛",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Warning);
+                    return;
+                }
+
+                Type cmdType = asm.GetType("CadDynamicIsland.IslandCommands");
+                if (cmdType != null)
+                {
+                    object cmdObj = Activator.CreateInstance(cmdType);
+                    System.Reflection.MethodInfo showMethod = cmdType.GetMethod("CmdShowIsland");
+                    if (showMethod != null) showMethod.Invoke(cmdObj, null);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                if (doc != null) doc.Editor.WriteMessage("\n[CAD 灵动岛] 启动失败: " + ex.Message);
+            }
+        }
+
+        private static string PickFirstShortcut(Dictionary<string, string> hk, string key, string fallback)
+        {
+            string val;
+            if (hk != null && hk.TryGetValue(key, out val) && !string.IsNullOrEmpty(val))
+            {
+                string[] parts = val.Split(',');
+                if (parts.Length > 0 && !string.IsNullOrEmpty(parts[0].Trim()))
+                {
+                    return parts[0].Trim();
+                }
+            }
+            return fallback;
+        }
+
+        public static void ExportToolboxCommandsForDynamicIsland(string appDir)
+        {
+            try
+            {
+                Dictionary<string, string> hk = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string iniPath = System.IO.Path.Combine(appDir, "shortcuts.ini");
+                if (System.IO.File.Exists(iniPath))
+                {
+                    string[] lines = System.IO.File.ReadAllLines(iniPath, System.Text.Encoding.UTF8);
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string ln = lines[i].Trim();
+                        if (string.IsNullOrEmpty(ln) || ln.StartsWith(";") || ln.StartsWith("[")) continue;
+                        int eq = ln.IndexOf('=');
+                        if (eq > 0)
+                        {
+                            hk[ln.Substring(0, eq).Trim()] = ln.Substring(eq + 1).Trim();
+                        }
+                    }
+                }
+
+                string dirPath = System.IO.Path.Combine(appDir, "DynamicIsland");
+                if (!System.IO.Directory.Exists(dirPath)) System.IO.Directory.CreateDirectory(dirPath);
+                string outFile = System.IO.Path.Combine(dirPath, "xy_toolbox_commands.txt");
+
+                string[,] items = new string[,]
+                {
+                    { "图层合并", "XHB", PickFirstShortcut(hk, "CMD_MERGE", "XHB") },
+                    { "极速合层", "XJH", PickFirstShortcut(hk, "CMD_MERGE_QUICK", "XJH") },
+                    { "清理空层", "XQTC", PickFirstShortcut(hk, "CMD_LAYER_PURGE", "XQTC") },
+                    { "穿透冻结", "XY_FREEZE", PickFirstShortcut(hk, "CMD_FREEZE_DEEP", "XDJ") },
+                    { "逐步解冻", "XY_THAW", PickFirstShortcut(hk, "CMD_FREEZE_THAW", "XJD") },
+                    { "图元探测", "XTC", PickFirstShortcut(hk, "CMD_DETECT", "XTC") },
+                    { "图层对比", "LYCOMPARE", PickFirstShortcut(hk, "CMD_LAYER_COMPARE", "XCDB") },
+                    { "智能对位工作台", "LMW_WORKBENCH", PickFirstShortcut(hk, "CMD_LAYER_WORKBENCH", "XDB") },
+                    { "视口图层", "XY_VPOVERRIDE", PickFirstShortcut(hk, "CMD_VP_OVERRIDE", "XST") },
+                    { "视口移植", "LMW_VPCLONE", PickFirstShortcut(hk, "CMD_VP_CLONE", "XSYZ") },
+                    { "智能文字选择", "XTX", "XTX" },
+                    { "文字看板", "XY_TEXTFILTER", "XTXD" },
+                    { "字体修复工作台", "XY_FONTFIX", "XZT" },
+                    { "穿透删除", "KSC", PickFirstShortcut(hk, "CMD_BLOCK_ERASE", "XSC") },
+                    { "穿透复制", "KFZ", PickFirstShortcut(hk, "CMD_BLOCK_COPY", "XKFZ") },
+                    { "块内改色与线型", "XY_BLOCKSTYLE", PickFirstShortcut(hk, "CMD_BLOCK_STYLE", "XKS") },
+                    { "翻正反字", "XY_FIXTEXT", PickFirstShortcut(hk, "CMD_FIX_TEXT", "XFZ") },
+                    { "原位编块", "XSTRETCH", PickFirstShortcut(hk, "CMD_BLOCK_STRETCH", "XKB") },
+                    { "门窗编号精修", "XY_MOVETEXT", PickFirstShortcut(hk, "CMD_MOVE_TEXT", "XMC") },
+                    { "图块归零", "XGL", PickFirstShortcut(hk, "CMD_BLOCK_ZERO", "XGL") },
+                    { "外参快改", "XY_XREFEDIT", PickFirstShortcut(hk, "CMD_XREF_QUICKEDIT", "XGW") },
+                    { "视口重置", "SK0", "SK0" },
+                    { "深度清理", "XQL", "XQL" },
+                    { "智能图纸对比", "XYDB", "XYDB" },
+                    { "施工图工时统计", "XYGS", "XYGS" },
+                    { "施工图智能翻图", "XY_WORKFLOW", "XYFT" },
+                    { "智能输入切换", "XSRF", PickFirstShortcut(hk, "CMD_IME", "XSR") },
+                    { "快捷设置", "XKJ", "XKJ" },
+                    { "程序热重载", "XYLOAD", PickFirstShortcut(hk, "CMD_RELOAD", "XCZ") },
+                    { "在线更新", "XY_UPDATE", PickFirstShortcut(hk, "CMD_UPDATE", "XGX") }
+                };
+
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                for (int i = 0; i < items.GetLength(0); i++)
+                {
+                    sb.AppendLine(items[i, 0] + "|" + items[i, 1] + "|XY工具箱|" + items[i, 2]);
+                }
+                System.IO.File.WriteAllText(outFile, sb.ToString(), System.Text.Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        [CommandMethod("XLD_AUTO")]
+        public static void ToggleDynamicIslandAutoloadCommand()
+        {
+            if (TryForwardToLatest("ToggleDynamicIslandAutoloadCommand")) return;
+            try
+            {
+                string appDir = GetApplicationDirectory();
+                string dirPath = System.IO.Path.Combine(appDir, "DynamicIsland");
+                if (!System.IO.Directory.Exists(dirPath))
+                {
+                    System.IO.Directory.CreateDirectory(dirPath);
+                }
+
+                string disabledFlag = System.IO.Path.Combine(dirPath, "autoload_disabled.flag");
+                bool isCurrentlyDisabled = System.IO.File.Exists(disabledFlag);
+
+                if (isCurrentlyDisabled)
+                {
+                    System.IO.File.Delete(disabledFlag);
+                    ShowDynamicIslandCommand();
+                    System.Windows.Forms.MessageBox.Show(
+                        "已开启【CAD 灵动岛】永久开机自启！\n\n以后每次打开 AutoCAD 都会自动在顶部中央加载显示灵动岛。",
+                        "灵动岛自启设置",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Information);
+                }
+                else
+                {
+                    System.IO.File.WriteAllText(disabledFlag, "disabled");
+                    System.Windows.Forms.MessageBox.Show(
+                        "已关闭【CAD 灵动岛】开机自启（下次启动 CAD 生效）。\n\n若需临时使用，仍可随时点击工具箱「灵动岛」按钮按需唤醒。",
+                        "灵动岛自启设置",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Information);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                System.Windows.Forms.MessageBox.Show("切换灵动岛自启状态失败: " + ex.Message, "错误", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
+            }
         }
 
         // ========================================================
@@ -3138,36 +3348,36 @@ namespace XY_Deepening_Toolbox
 
             // 分组 1: 图层工具 (10项)
             AddSectionHeader(pnlScroll, ref top, "▼ 【图层工具】 (共 10 项核心功能)", Color.FromArgb(100, 200, 255));
-            AddItem(pnlScroll, ref top, "CMD_MERGE_QUICK", "1. 极速合层 (免弹窗直选)", "(连续点击源图元与目标图元秒级合并)", "XJH, HB1");
-            AddItem(pnlScroll, ref top, "CMD_MERGE", "2. 图层合并 (高级面板版)", "(弹出独立可视化面板：前缀规范/洗层/继承)", "XHB, HB2");
-            AddItem(pnlScroll, ref top, "CMD_VP_OVERRIDE", "3. 视口图层 (视口样式覆盖)", "(当前布局视口颜色/线型局部覆盖与快速置灰)", "SK, SKYS");
-            AddItem(pnlScroll, ref top, "CMD_FREEZE_DEEP", "4. 穿透冻结 (深度冻结图层)", "(穿透图块点选即时冻结图层，支持敲U撤销)", "XDJ, XDK, XDF");
+            AddItem(pnlScroll, ref top, "CMD_MERGE_QUICK", "1. 极速合层 (免弹窗直选)", "(连续点击源图元与目标图元秒级合并)", "XJH");
+            AddItem(pnlScroll, ref top, "CMD_MERGE", "2. 图层合并 (高级面板版)", "(弹出独立可视化面板：前缀规范/洗层/继承)", "XHB");
+            AddItem(pnlScroll, ref top, "CMD_VP_OVERRIDE", "3. 视口图层 (视口样式覆盖)", "(当前布局视口颜色/线型局部覆盖与快速置灰)", "XST");
+            AddItem(pnlScroll, ref top, "CMD_FREEZE_DEEP", "4. 穿透冻结 (深度冻结图层)", "(穿透图块点选即时冻结图层，支持敲U撤销)", "XDJ");
             AddItem(pnlScroll, ref top, "CMD_FREEZE_THAW", "5. 逐步解冻 (单步倒退恢复)", "(连续回车逐级倒退解冻图层，不干扰绘图)", "XJD");
             AddItem(pnlScroll, ref top, "CMD_LAYER_PURGE", "6. 清理空层 (秒级移除冗余)", "(0.05秒极速物理安全移除全部未使用空图层)", "XQTC");
             AddItem(pnlScroll, ref top, "CMD_DETECT", "7. 图元探测 (穿透信息查看)", "(穿透多重复杂嵌套图块，直接探测深层图层与文字)", "XTC");
-            AddItem(pnlScroll, ref top, "CMD_LAYER_COMPARE", "8. 图层对比 (引用比对合并)", "(自动比对图层线型颜色，智能评分并一键合并)", "LYCOMPARE");
-            AddItem(pnlScroll, ref top, "CMD_LAYER_WORKBENCH", "9. 智能对位 (双栏看板合并)", "(语义加权对齐、持久化CSV映射与块深度穿透)", "XDB, LMW");
-            AddItem(pnlScroll, ref top, "CMD_VP_CLONE", "10. 视口移植 (跨DWG无损克隆)", "(跨图纸提取布局视口，无损克隆剪裁边界与相机)", "XSK, VPCLONE");
+            AddItem(pnlScroll, ref top, "CMD_LAYER_COMPARE", "8. 图层对比 (引用比对合并)", "(自动比对图层线型颜色，智能评分并一键合并)", "XCDB");
+            AddItem(pnlScroll, ref top, "CMD_LAYER_WORKBENCH", "9. 智能对位 (双栏看板合并)", "(语义加权对齐、持久化CSV映射与块深度穿透)", "XDB");
+            AddItem(pnlScroll, ref top, "CMD_VP_CLONE", "10. 视口移植 (跨DWG无损克隆)", "(跨图纸提取布局视口，无损克隆剪裁边界与相机)", "XSYZ");
 
             top += 6;
-            // 分组 2: 图块工具 (7项)
-            AddSectionHeader(pnlScroll, ref top, "▼ 【图块工具】 (共 7 项核心功能)", Color.FromArgb(255, 180, 80));
-            AddItem(pnlScroll, ref top, "CMD_BLOCK_ERASE", "9. 穿透删除 (免炸开删图元)", "(穿透删除块内线条，按 M 键切换【联动】或【独占】)", "KSC, XSC, BDE");
-            AddItem(pnlScroll, ref top, "CMD_BLOCK_COPY", "10. 穿透复制 (块中块保留成块)", "(穿透大块框选原位复制物体，块中块保留为子块不炸碎)", "KFZ, XKF, XKC");
-            AddItem(pnlScroll, ref top, "CMD_BLOCK_STYLE", "11. 块内改色与线型 (穿透刷样式)", "(免炸开点选/拉框改块内颜色与线型，含吸管与联动/独占)", "KYS, XKS, KYX");
-            AddItem(pnlScroll, ref top, "CMD_FIX_TEXT", "11. 翻正反字 (智能纠正反字)", "(大面积框选穿透原位纠偏镜像文字，几何中心不移位)", "FZW, XFZ");
-            AddItem(pnlScroll, ref top, "CMD_BLOCK_STRETCH", "11. 原位编块 (免在位拉伸平移)", "(外部框选块内线条静默S拉伸或M平移，无感修改)", "XKB, XLS");
-            AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "12. 门窗编号精修 (字高/字体/对称挪位)", "(专为天正门窗块与属性块打造：合并编号、改字体字高层色、镜像对称平移)", "XSY, MW, MY, XGA");
-            AddItem(pnlScroll, ref top, "CMD_BLOCK_ZERO", "13. 图块归零 (深度归至0层)", "(穿透各级嵌套块，强制将内部全部图元深度归入0层)", "XGL, B0");
-            AddItem(pnlScroll, ref top, "CMD_XREF_QUICKEDIT", "14. 外参快改 (底图直接改)", "(把外参解开当普通图改，用完存回原文件，含塞图/点删/撤回)", "XGW, XZK, XTB, XFQ");
+            // 分组 2: 图块工具 (8项)
+            AddSectionHeader(pnlScroll, ref top, "▼ 【图块与外参】 (共 8 项核心功能)", Color.FromArgb(255, 180, 80));
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_ERASE", "11. 穿透删除 (免炸开删图元)", "(穿透删除块内线条，按 M 键切换【联动】或【独占】)", "XSC");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_COPY", "12. 穿透复制 (块中块保留成块)", "(穿透大块框选原位复制物体，块中块保留为子块不炸碎)", "XKFZ");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_STYLE", "13. 块内样式 (穿透刷色线型)", "(免炸开点选/拉框改块内颜色与线型，含吸管与联动/独占)", "XKS");
+            AddItem(pnlScroll, ref top, "CMD_FIX_TEXT", "14. 翻正反字 (智能纠正反字)", "(大面积框选穿透原位纠偏镜像文字，几何中心不移位)", "XFZ");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_STRETCH", "15. 原位编块 (免在位拉伸平移)", "(外部框选块内线条静默S拉伸或M平移，无感修改)", "XKB");
+            AddItem(pnlScroll, ref top, "CMD_MOVE_TEXT", "16. 门窗编号 (精修/字高/挪位)", "(专为天正门窗块与属性块打造：合并编号、改字体字高、对称平移)", "XMC");
+            AddItem(pnlScroll, ref top, "CMD_BLOCK_ZERO", "17. 图块归零 (深度归至0层)", "(穿透各级嵌套块，强制将内部全部图元深度归入0层)", "XGL");
+            AddItem(pnlScroll, ref top, "CMD_XREF_QUICKEDIT", "18. 外参快改 (底图直接改)", "(把外参解开当普通图改，用完存回原文件，含塞图/点删/撤回)", "XGW");
 
             top += 6;
             // 分组 3: 系统与设置 (4项)
             AddSectionHeader(pnlScroll, ref top, "▼ 【系统与辅助】 (共 4 项核心功能)", Color.FromArgb(120, 240, 150));
-            AddItem(pnlScroll, ref top, "CMD_PANEL", "14. 工作台面板呼出", "(打开/置顶左侧快捷悬浮侧边栏工作台)", "XGJ, XYGJ");
-            AddItem(pnlScroll, ref top, "CMD_IME", "15. 输入法中英文智能切换", "(绘图命令全自动英文盲打，编辑文字自动切中文)", "XSR, XSRF, IME");
-            AddItem(pnlScroll, ref top, "CMD_UPDATE", "16. 商业级在线检测更新", "(智能检测云端最新版本并一键极速在线升级)", "XGX, UPDATE");
-            AddItem(pnlScroll, ref top, "CMD_RELOAD", "17. 程序一秒级热重载", "(无需重启 AutoCAD，秒级热重载最新核心与快捷键)", "XCZ");
+            AddItem(pnlScroll, ref top, "CMD_PANEL", "19. 工作台面板呼出", "(打开/置顶左侧快捷悬浮侧边栏工作台)", "XGJ");
+            AddItem(pnlScroll, ref top, "CMD_IME", "20. 输入法中英文智能切换", "(绘图命令全自动英文盲打，编辑文字自动切中文)", "XSR");
+            AddItem(pnlScroll, ref top, "CMD_UPDATE", "21. 商业级在线检测更新", "(智能检测云端最新版本并一键极速在线升级)", "XGX");
+            AddItem(pnlScroll, ref top, "CMD_RELOAD", "22. 程序一秒级热重载", "(无需重启 AutoCAD，秒级热重载最新核心与快捷键)", "XCZ");
 
             top += 16;
         }
@@ -3261,15 +3471,214 @@ namespace XY_Deepening_Toolbox
             catch { }
         }
 
+        private static HashSet<string> CollectExternalCommandConflicts()
+        {
+            HashSet<string> conflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] acadBuiltins = new string[]
+            {
+                "L", "C", "M", "CO", "CP", "E", "TR", "EX", "S", "F", "MI", "RO", "SC", "X", "B", "Z", "P",
+                "RE", "REA", "LA", "O", "AR", "PL", "REC", "DI", "ID", "D", "T", "MT", "H", "A", "XL", "BR",
+                "J", "PE", "MA", "CH", "MO", "PR", "PU", "W", "I", "DR", "OP", "ST", "LT", "LW",
+                "LINE", "CIRCLE", "MOVE", "COPY", "ERASE", "TRIM", "EXTEND", "STRETCH", "FILLET", "MIRROR",
+                "ROTATE", "SCALE", "EXPLODE", "BLOCK", "ZOOM", "PAN", "REGEN", "REGENALL", "LAYER", "OFFSET",
+                "PLINE", "RECTANG", "DIM", "TEXT", "MTEXT", "HATCH", "SAVE", "QSAVE", "OPEN", "PLOT", "UNDO", "U"
+            };
+            for (int i = 0; i < acadBuiltins.Length; i++) conflicts.Add(acadBuiltins[i]);
+
+            // 扫描本机常见第三方插件菜单别名（如海龙 <kjj>、天正命令）
+            try
+            {
+                string[] menuPaths = new string[]
+                {
+                    @"D:\《海龙软件》\Sys\系统\MenuRes\mMenu.mnu",
+                    @"C:\《海龙软件》\Sys\系统\MenuRes\mMenu.mnu",
+                    @"C:\Tangent\TArchT30V1\sys24x64\Tch.tmn",
+                    @"C:\Tangent\TArchT30V1\sys24x64\tch.mns"
+                };
+                for (int pIdx = 0; pIdx < menuPaths.Length; pIdx++)
+                {
+                    if (!File.Exists(menuPaths[pIdx])) continue;
+                    string[] mLines = File.ReadAllLines(menuPaths[pIdx], System.Text.Encoding.GetEncoding(936));
+                    for (int li = 0; li < mLines.Length; li++)
+                    {
+                        string ln = mLines[li].Trim();
+                        System.Text.RegularExpressions.Match am = System.Text.RegularExpressions.Regex.Match(ln, @"<([A-Za-z0-9_]+)>");
+                        if (am.Success) conflicts.Add(am.Groups[1].Value.ToUpperInvariant());
+                        int closeIdx = ln.IndexOf(']');
+                        if (closeIdx > 0 && closeIdx < ln.Length - 1)
+                        {
+                            string macro = ln.Substring(closeIdx + 1).Trim();
+                            macro = System.Text.RegularExpressions.Regex.Replace(macro, @"^(\^[CcPpZz])+", "");
+                            string cmd = macro.Split(new char[] { ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('_', '.');
+                            if (!string.IsNullOrEmpty(cmd) && cmd.Length <= 20 && System.Text.RegularExpressions.Regex.IsMatch(cmd, @"^[A-Za-z0-9_]+$"))
+                            {
+                                conflicts.Add(cmd.ToUpperInvariant());
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return conflicts;
+        }
+
+        private string SuggestSafeAlias(string baseAlias, HashSet<string> usedInToolbox, HashSet<string> externalSet)
+        {
+            string clean = baseAlias.Trim().ToUpperInvariant();
+            if (!usedInToolbox.Contains(clean) && !externalSet.Contains(clean)) return clean;
+
+            string[] suffixes = new string[] { "K", "X", "2", "3", "4" };
+            for (int i = 0; i < suffixes.Length; i++)
+            {
+                string cand = clean + suffixes[i];
+                if (!usedInToolbox.Contains(cand) && !externalSet.Contains(cand)) return cand;
+            }
+            for (int n = 1; n <= 99; n++)
+            {
+                string cand = "XY" + n.ToString();
+                if (!usedInToolbox.Contains(cand) && !externalSet.Contains(cand)) return cand;
+            }
+            return clean + "_XY";
+        }
+
+        private bool ValidateShortcutsBeforeSave(out List<string> autoFixedNotes)
+        {
+            autoFixedNotes = new List<string>();
+            Color normalBg = Color.FromArgb(35, 39, 48);
+            Color errorBg = Color.FromArgb(95, 38, 42);
+
+            // 1. 恢复背景色并规范化中英文逗号、空格、大小写
+            Dictionary<string, ShortcutItem> seenInternal = new Dictionary<string, ShortcutItem>(StringComparer.OrdinalIgnoreCase);
+            List<string> internalConflicts = new List<string>();
+            HashSet<string> allToolboxAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (ShortcutItem item in _items)
+            {
+                item.InputBox.BackColor = normalBg;
+                string raw = item.InputBox.Text.Replace("，", ",").Trim();
+                string[] parts = raw.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                List<string> cleanedParts = new List<string>();
+
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string alias = parts[i].Trim().ToUpperInvariant();
+                    if (string.IsNullOrEmpty(alias)) continue;
+                    if (!cleanedParts.Contains(alias)) cleanedParts.Add(alias);
+
+                    if (seenInternal.ContainsKey(alias))
+                    {
+                        ShortcutItem prev = seenInternal[alias];
+                        if (prev != item)
+                        {
+                            prev.InputBox.BackColor = errorBg;
+                            item.InputBox.BackColor = errorBg;
+                            internalConflicts.Add(string.Format("• 别名【{0}】同时被 [{1}] 和 [{2}] 占用", alias, prev.Key, item.Key));
+                        }
+                    }
+                    else
+                    {
+                        seenInternal[alias] = item;
+                    }
+                    allToolboxAliases.Add(alias);
+                }
+
+                if (cleanedParts.Count == 0)
+                {
+                    item.InputBox.BackColor = errorBg;
+                    internalConflicts.Add(string.Format("• [{0}] 快捷键不能为空（建议默认：{1}）", item.Key, item.DefaultVal));
+                }
+                else
+                {
+                    item.InputBox.Text = string.Join(", ", cleanedParts.ToArray());
+                }
+            }
+
+            if (internalConflicts.Count > 0)
+            {
+                MessageBox.Show(
+                    "检测到工具箱内部快捷键冲突或空值，请修改标红项：\n\n" + string.Join("\n", internalConflicts.ToArray()),
+                    "快捷键防冲突拦截",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return false;
+            }
+
+            // 2. 检测与 CAD 原生命令及海龙/天正第三方插件的碰撞
+            HashSet<string> externalConflicts = CollectExternalCommandConflicts();
+            List<string> extWarnings = new List<string>();
+            Dictionary<ShortcutItem, List<string>> pendingSuggestions = new Dictionary<ShortcutItem, List<string>>();
+
+            foreach (ShortcutItem item in _items)
+            {
+                string[] parts = item.InputBox.Text.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                List<string> suggestedList = new List<string>();
+                bool itemHasExtConflict = false;
+
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string alias = parts[i].Trim().ToUpperInvariant();
+                    if (externalConflicts.Contains(alias))
+                    {
+                        itemHasExtConflict = true;
+                        string safe = SuggestSafeAlias(alias, allToolboxAliases, externalConflicts);
+                        allToolboxAliases.Add(safe);
+                        suggestedList.Add(safe);
+                        extWarnings.Add(string.Format("• [{0}] 与 CAD 原生或外部插件命令冲突 → 推荐改为【{1}】", alias, safe));
+                    }
+                    else
+                    {
+                        suggestedList.Add(alias);
+                    }
+                }
+
+                if (itemHasExtConflict)
+                {
+                    item.InputBox.BackColor = Color.FromArgb(88, 68, 30);
+                    pendingSuggestions[item] = suggestedList;
+                }
+            }
+
+            if (extWarnings.Count > 0)
+            {
+                DialogResult dr = MessageBox.Show(
+                    "防冲突检测发现以下快捷键与 CAD 原生或已安装外部插件重名：\n\n"
+                    + string.Join("\n", extWarnings.ToArray())
+                    + "\n\n是否自动替换为推荐的不冲突快捷键？\n（选【是】自动采用推荐名，【否】保留强制保存，【取消】返回手动修改）",
+                    "外部命令防冲突提示",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+
+                if (dr == DialogResult.Cancel) return false;
+                if (dr == DialogResult.Yes)
+                {
+                    foreach (KeyValuePair<ShortcutItem, List<string>> kv in pendingSuggestions)
+                    {
+                        kv.Key.InputBox.Text = string.Join(", ", kv.Value.ToArray());
+                        kv.Key.InputBox.BackColor = normalBg;
+                    }
+                    autoFixedNotes.Add("已自动避让冲突命令。");
+                }
+            }
+
+            return true;
+        }
+
         private void BtnSave_Click(object sender, EventArgs e)
         {
             try
             {
+                List<string> autoNotes;
+                if (!ValidateShortcutsBeforeSave(out autoNotes))
+                {
+                    return;
+                }
+
                 _iniPath = GetIniPath();
                 List<string> lines = new List<string>();
                 lines.Add("; ========================================================");
                 lines.Add("; XY工具箱 - 快捷键配置文件 (shortcuts.ini)");
-                lines.Add("; 格式: CMD_XXX=别名1, 别名2");
+                lines.Add("; 规范: 每项默认 1 个 [X + 中文首字母] 命令，可按需手动修改或逗号追加");
                 lines.Add("; ========================================================");
                 lines.Add("[Shortcuts]");
 
@@ -3285,8 +3694,9 @@ namespace XY_Deepening_Toolbox
                 string lspPath = UpdateShortcutsLsp();
                 Commands.BroadcastLoadShortcutsLsp(lspPath);
                 Commands.RefreshPaletteShortcuts();
+                try { Commands.ExportToolboxCommandsForDynamicIsland(Commands.GetApplicationDirectory()); } catch { }
 
-                MessageBox.Show("★ 全套快捷键已保存并立即生效（已同步至当前所有打开图纸与左侧工具栏）！\n无需重启 AutoCAD，可直接输入新命令使用。",
+                MessageBox.Show("★ 全套快捷键已通过防冲突校验并保存生效！\n无需重启 AutoCAD，可直接输入新命令使用。",
                                 "快捷键配置保存成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 this.Close();
             }
@@ -5232,11 +5642,11 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec1, "📐", "智能对位", ResolveHotkey(hk, "CMD_LAYER_WORKBENCH", "XDB"), 
                 "智能对位工作台 (XDB / LMW_WORKBENCH)\n双栏施工图图层智能对标看板：语义加权对齐、持久化CSV映射与块深度穿透合并", 
                 () => Commands.ShowLayerMappingWorkbenchCommand());
-            AddItemRowToSection(sec1, "👁️", "视口图层", ResolveHotkey(hk, "CMD_VP_OVERRIDE", "SK"), 
-                "视口图层 (SK / SKYS)\n悬浮弹窗穿透拾取图层，快速修改当前视口的颜色与线型覆盖", 
+            AddItemRowToSection(sec1, "👁️", "视口图层", ResolveHotkey(hk, "CMD_VP_OVERRIDE", "XST"), 
+                "视口图层 (XST / XY_VPOVERRIDE)\n悬浮弹窗穿透拾取图层，快速修改当前视口的颜色与线型覆盖", 
                 () => ViewportLayerForm.ShowFloatingPalette());
-            AddItemRowToSection(sec1, "🪟", "视口移植", ResolveHotkey(hk, "CMD_VP_CLONE", "XSK"), 
-                "视口无损移植 (XSK / LMW_VPCLONE)\n跨外部DWG视口抽取引擎：无损克隆非矩形剪裁边界、DCS几何与视口覆盖", 
+            AddItemRowToSection(sec1, "🪟", "视口移植", ResolveHotkey(hk, "CMD_VP_CLONE", "XSYZ"), 
+                "视口无损移植 (XSYZ / LMW_VPCLONE)\n跨外部DWG视口抽取引擎：无损克隆非矩形剪裁边界、DCS几何与视口覆盖", 
                 () => Commands.ShowViewportCloneCommand());
             RegisterSection(sec1);
 
@@ -5297,7 +5707,13 @@ namespace XY_Deepening_Toolbox
             RegisterSection(sec3);
 
             // 分类 4: 系统设置 (默认展开)
-            CategorySection sec4 = CreateCategorySection("系统设置", 4, exp4);
+            CategorySection sec4 = CreateCategorySection("系统设置", 6, exp4);
+            AddItemRowToSection(sec4, "🏝️", "灵动岛", "XLD",
+                "CAD 灵动岛全局聚合搜索器 (XLD / ISLAND_SHOW)\n自动抓取天正/源泉/燕秀/工具箱命令与菜单，支持中文与拼音首字母秒搜执行",
+                () => Commands.ShowDynamicIslandCommand());
+            AddItemRowToSection(sec4, "📌", "灵动岛自启", "XLD_AUTO",
+                "一键切换 CAD 灵动岛永久开机自启 (XLD_AUTO)\n开启后每次打开 AutoCAD 自动挂载顶部灵动岛，关闭后仅按需点击唤醒",
+                () => Commands.ToggleDynamicIslandAutoloadCommand());
             AddItemRowToSection(sec4, "⌨️", "输入切换", ResolveHotkey(hk, "CMD_IME", "XSR"), 
                 "输入切换 (XSR)\n智能输入法自动切换：画图命令保持纯英文盲打，文字编辑自动切中文 (别名: XSRF, IME)", 
                 () => SendCadCommand("_.XSR "));
@@ -6244,10 +6660,30 @@ namespace XY_Deepening_Toolbox
             return false;
         }
 
+        private static bool IsDynamicIslandActive()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg != IntPtr.Zero)
+                {
+                    System.Text.StringBuilder titleSb = new System.Text.StringBuilder(128);
+                    GetWindowText(fg, titleSb, 128);
+                    if (string.Equals(titleSb.ToString(), "CAD Dynamic Island", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static bool IsInRealTextEditing()
         {
             try
             {
+                if (IsDynamicIslandActive()) return true;
                 if (IsInTextCommandContext()) return true;
 
                 IntPtr focusWnd = GetFocus();
@@ -6540,6 +6976,7 @@ namespace XY_Deepening_Toolbox
         public static void SetImeEnglish()
         {
             if (!_enabled) return;
+            if (IsDynamicIslandActive()) return;
             try
             {
                 List<IntPtr> targets = GetCadTargetWindows();

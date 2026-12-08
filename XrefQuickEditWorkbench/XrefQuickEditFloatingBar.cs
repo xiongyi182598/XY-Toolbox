@@ -34,6 +34,11 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
         private Button btnPushToXref;
         private Button btnDelFromXref;
         private Button btnUndoBackup;
+        private Button btnBrightness;
+        private Button btnRelativePath;
+        private Button btnBindXrefs;
+        private ContextMenuStrip _brightnessMenu;
+        private ContextMenuStrip _bindMenu;
         private CheckBox chkAutoSyncOnSave;
         private Label lblStatus;
         private ToolTip _toolTip;
@@ -93,7 +98,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
         {
             this.AutoScaleMode = AutoScaleMode.None;
             this.Text = "外参快改";
-            this.Size = new Size(422, 188);
+            this.Size = new Size(422, 228);
             this.FormBorderStyle = FormBorderStyle.None;
             this.StartPosition = FormStartPosition.CenterScreen;
             this.TopMost = true;
@@ -183,19 +188,42 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             _toolTip.SetToolTip(btnUndoBackup, "从最近一次备份恢复源底图 DWG 并重载。");
             this.Controls.Add(btnUndoBackup);
 
+            // 第三排：参照亮度、相对路径、一键解绑（与上方保持 3 列等宽 126px 对齐）
+            btnBrightness = CreateActionButton(
+                string.Format("亮度: {0}% (XLD)", XrefQuickEditService.GetXrefBrightnessPercent()),
+                new Point(col1, 124), new Size(btnW, btnH),
+                BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnBrightness.Click += BtnBrightness_Click;
+            _toolTip.SetToolTip(btnBrightness, "左键点击循环切换参照亮度（100%/70%/50%/30%/15%），右键可直选档位。");
+            _brightnessMenu = BuildBrightnessContextMenu();
+            btnBrightness.ContextMenuStrip = _brightnessMenu;
+            this.Controls.Add(btnBrightness);
+
+            btnRelativePath = CreateActionButton("相对路径 (XXD)", new Point(col2, 124), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnRelativePath.Click += BtnRelativePath_Click;
+            _toolTip.SetToolTip(btnRelativePath, "一键将当前图纸中的所有外部参照路径转换为相对路径。");
+            this.Controls.Add(btnRelativePath);
+
+            btnBindXrefs = CreateActionButton("一键解绑 (XJB)", new Point(col3, 124), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnBindXrefs.Click += BtnBindXrefs_Click;
+            _toolTip.SetToolTip(btnBindXrefs, "左键一键解绑（插入绑定为内部块，无前缀）；右键可选保留前缀绑定。");
+            _bindMenu = BuildBindContextMenu();
+            btnBindXrefs.ContextMenuStrip = _bindMenu;
+            this.Controls.Add(btnBindXrefs);
+
             pnlFooterLine = new Panel();
-            pnlFooterLine.Location = new Point(14, 126);
+            pnlFooterLine.Location = new Point(14, 166);
             pnlFooterLine.Size = new Size(394, 1);
             pnlFooterLine.BackColor = LineColor;
             this.Controls.Add(pnlFooterLine);
 
-            // 第三排：Ctrl+S 自动同步开关
+            // 第四排：Ctrl+S 自动同步开关
             chkAutoSyncOnSave = new CheckBox();
             chkAutoSyncOnSave.Text = "Ctrl+S 保存时自动写回并还原底图";
             chkAutoSyncOnSave.Checked = XrefProxyEditEngine.AutoSyncOnSave;
             chkAutoSyncOnSave.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular);
             chkAutoSyncOnSave.ForeColor = TextNeutral;
-            chkAutoSyncOnSave.Location = new Point(14, 135);
+            chkAutoSyncOnSave.Location = new Point(14, 175);
             chkAutoSyncOnSave.AutoSize = true;
             chkAutoSyncOnSave.CheckedChanged += delegate
             {
@@ -208,7 +236,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             lblStatus.Text = "未解开 · 点「解开底图」即可直接修改";
             lblStatus.Font = new Font("Microsoft YaHei UI", 8.2F, FontStyle.Regular);
             lblStatus.ForeColor = TextMuted;
-            lblStatus.Location = new Point(14, 161);
+            lblStatus.Location = new Point(14, 201);
             lblStatus.Size = new Size(394, 18);
             this.Controls.Add(lblStatus);
 
@@ -250,6 +278,15 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
             Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
             bool hasProxy = (doc != null && XrefProxyEditEngine.HasActiveProxySession(doc.Database));
+
+            if (btnBrightness != null)
+            {
+                string brightText = string.Format("亮度: {0}% (XLD)", XrefQuickEditService.GetXrefBrightnessPercent());
+                if (btnBrightness.Text != brightText)
+                {
+                    btnBrightness.Text = brightText;
+                }
+            }
 
             if (hasProxy)
             {
@@ -406,6 +443,107 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             RefreshState();
         }
 
+        private ContextMenuStrip BuildBrightnessContextMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            int[] fades = new int[] { 0, 30, 50, 70, 85 };
+            string[] labels = new string[]
+            {
+                "100% 原色（最亮，无淡显）",
+                "70% 微淡（较亮）",
+                "50% 适中（推荐）",
+                "30% 较暗（标准淡显）",
+                "15% 极暗（背景弱化）"
+            };
+            for (int i = 0; i < fades.Length; i++)
+            {
+                int fadeVal = fades[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(labels[i]);
+                item.Click += delegate
+                {
+                    Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+                    string msg;
+                    XrefQuickEditService.SetXrefFadeControl(doc, fadeVal, out msg);
+                    RefreshState();
+                };
+                menu.Items.Add(item);
+            }
+            return menu;
+        }
+
+        private ContextMenuStrip BuildBindContextMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            ToolStripMenuItem insertItem = new ToolStripMenuItem("一键插入绑定（无前缀，推荐）");
+            insertItem.Click += delegate { ExecuteBindXrefs(true); };
+            menu.Items.Add(insertItem);
+
+            ToolStripMenuItem bindItem = new ToolStripMenuItem("一键传统绑定（保留 $0$ 前缀）");
+            bindItem.Click += delegate { ExecuteBindXrefs(false); };
+            menu.Items.Add(bindItem);
+            return menu;
+        }
+
+        private void BtnBrightness_Click(object sender, EventArgs e)
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            string msg;
+            XrefQuickEditService.CycleXrefBrightness(doc, out msg);
+            RefreshState();
+            if (doc != null && !string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XLD] " + msg);
+            }
+        }
+
+        private void BtnRelativePath_Click(object sender, EventArgs e)
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+
+            string msg;
+            bool ok = XrefQuickEditService.ConvertAllXrefsToRelativePath(doc, out msg);
+            MessageBox.Show(this, msg, ok ? "相对路径设置完成" : "设置相对路径", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            RefreshState();
+        }
+
+        private void BtnBindXrefs_Click(object sender, EventArgs e)
+        {
+            ExecuteBindXrefs(true);
+        }
+
+        private void ExecuteBindXrefs(bool insertMode)
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+
+            int resolvedCount, unresolvedCount;
+            XrefQuickEditService.GetXrefSummary(doc.Database, out resolvedCount, out unresolvedCount);
+            if (resolvedCount == 0 && unresolvedCount == 0)
+            {
+                MessageBox.Show(this, "当前图纸中没有外部参照。", "一键解绑", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string modeDesc = insertMode ? "插入模式（合并图层，无前缀）" : "传统绑定模式（保留 $0$ 前缀）";
+            string confirmMsg = string.Format("确认将当前图纸中的 {0} 个已加载外部参照全部解绑为内部块？\n\n方式：{1}\n（右键按钮可切换绑定方式，解绑后可按 Ctrl+Z 撤销）",
+                resolvedCount, modeDesc);
+            if (unresolvedCount > 0)
+            {
+                confirmMsg += string.Format("\n\n注意：另有 {0} 个未加载/路径丢失的参照将自动跳过。", unresolvedCount);
+            }
+
+            if (MessageBox.Show(this, confirmMsg, "一键解绑参照", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            string msg;
+            bool ok = XrefQuickEditService.BindAllXrefs(doc, insertMode, out msg);
+            MessageBox.Show(this, msg, ok ? "一键解绑成功" : "一键解绑", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            RefreshState();
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_stateTimer != null)
@@ -424,7 +562,6 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
     public class XrefQuickEditCommands
     {
         [CommandMethod("XGW")]
-        [CommandMethod("XY_XREFEDIT")]
         public static void CmdShowXrefQuickEditBar()
         {
             XrefQuickEditFloatingBar.ShowBar();
@@ -506,6 +643,45 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             if (!string.IsNullOrEmpty(msg))
             {
                 doc.Editor.WriteMessage("\n[XCH] " + msg);
+            }
+        }
+
+        [CommandMethod("XLD")]
+        public static void CmdCycleXrefBrightness()
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            string msg;
+            XrefQuickEditService.CycleXrefBrightness(doc, out msg);
+            if (!string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XLD] " + msg);
+            }
+        }
+
+        [CommandMethod("XJB")]
+        public static void CmdBindAllXrefs()
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            string msg;
+            XrefQuickEditService.BindAllXrefs(doc, true, out msg);
+            if (!string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XJB] " + msg);
+            }
+        }
+
+        [CommandMethod("XXD")]
+        public static void CmdConvertXrefsToRelativePath()
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            string msg;
+            XrefQuickEditService.ConvertAllXrefsToRelativePath(doc, out msg);
+            if (!string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XXD] " + msg);
             }
         }
     }

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Web.Script.Serialization;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -177,9 +179,17 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         if (xrec != null && xrec.Data != null)
                         {
                             TypedValue[] vals = xrec.Data.AsArray();
-                            if (vals != null && vals.Length > 0 && vals[0].Value != null)
+                            if (vals != null && vals.Length > 0)
                             {
-                                string json = vals[0].Value.ToString();
+                                StringBuilder sb = new StringBuilder();
+                                for (int i = 0; i < vals.Length; i++)
+                                {
+                                    if (vals[i].Value != null)
+                                    {
+                                        sb.Append(vals[i].Value.ToString());
+                                    }
+                                }
+                                string json = sb.ToString();
                                 if (!string.IsNullOrEmpty(json))
                                 {
                                     JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -230,7 +240,22 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         nod.SetAt(DictKey, xrec);
                         tr.AddNewlyCreatedDBObject(xrec, true);
                     }
-                    xrec.Data = new ResultBuffer(new TypedValue((int)DxfCode.Text, json));
+                    // AutoCAD Xrecord 单个 DxfCode.Text 字符串有长度上限，必须按安全长度分片写入
+                    const int chunkSize = 200;
+                    List<TypedValue> tvList = new List<TypedValue>();
+                    int offset = 0;
+                    while (offset < json.Length)
+                    {
+                        int len = Math.Min(chunkSize, json.Length - offset);
+                        if (offset + len < json.Length && char.IsHighSurrogate(json[offset + len - 1]))
+                        {
+                            len--;
+                        }
+                        if (len <= 0) len = 1;
+                        tvList.Add(new TypedValue((int)DxfCode.Text, json.Substring(offset, len)));
+                        offset += len;
+                    }
+                    xrec.Data = new ResultBuffer(tvList.ToArray());
                 }
                 tr.Commit();
             }
@@ -257,13 +282,17 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             if (ent == null) return string.Empty;
             string minStr = "0,0,0";
             string maxStr = "0,0,0";
-            try
+            bool needExtents = !(ent is Line || ent is Polyline || ent is DBText || ent is MText || ent is BlockReference || ent is Circle || ent is Arc);
+            if (needExtents)
             {
-                Extents3d ext = ent.GeometricExtents;
-                minStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z);
-                maxStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z);
+                try
+                {
+                    Extents3d ext = ent.GeometricExtents;
+                    minStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z);
+                    maxStr = string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3},{2:F3}", ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z);
+                }
+                catch { }
             }
-            catch { }
 
             string layer = ent.Layer ?? string.Empty;
             int pipe = layer.LastIndexOf('|');
@@ -283,7 +312,9 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 else if (ent is Polyline)
                 {
                     Polyline pl = (Polyline)ent;
-                    extra = string.Format(CultureInfo.InvariantCulture, "V{0}|L{1:F3}|C{2}", pl.NumberOfVertices, pl.Length, pl.Closed ? 1 : 0);
+                    string pStart = pl.NumberOfVertices > 0 ? string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3}", pl.StartPoint.X, pl.StartPoint.Y) : "0,0";
+                    string pEnd = pl.NumberOfVertices > 0 ? string.Format(CultureInfo.InvariantCulture, "{0:F3},{1:F3}", pl.EndPoint.X, pl.EndPoint.Y) : "0,0";
+                    extra = string.Format(CultureInfo.InvariantCulture, "V{0}|L{1:F3}|C{2}|{3}->{4}", pl.NumberOfVertices, pl.Length, pl.Closed ? 1 : 0, pStart, pEnd);
                 }
                 else if (ent is DBText)
                 {
@@ -323,7 +354,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             }
             catch { }
 
-            return string.Format(
+            string rawFp = string.Format(
                 CultureInfo.InvariantCulture,
                 "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}",
                 ent.GetType().Name,
@@ -334,16 +365,53 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 minStr,
                 maxStr,
                 extra);
+            return rawFp.Length > 120 ? ComputeShortHash(rawFp) : rawFp;
+        }
+
+        private static string ComputeShortHash(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return string.Empty;
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(input));
+                StringBuilder sb = new StringBuilder(bytes.Length * 2);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
+        }
+
+        private static string SafeXDataString(string val, int maxLen)
+        {
+            if (string.IsNullOrEmpty(val)) return string.Empty;
+            if (val.Length <= maxLen) return val;
+            return "SHA256:" + ComputeShortHash(val);
+        }
+
+        private static bool IsSameXrefPath(string storedPath, string sessionPath)
+        {
+            if (string.IsNullOrEmpty(storedPath) || string.IsNullOrEmpty(sessionPath)) return false;
+            if (storedPath.StartsWith("SHA256:", StringComparison.Ordinal))
+            {
+                return string.Equals(storedPath, "SHA256:" + ComputeShortHash(sessionPath.ToLowerInvariant()), StringComparison.Ordinal);
+            }
+            return storedPath.Equals(sessionPath, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void WriteProxyXData(Entity ent, string xrefName, string xrefPath, string originHandle, string fingerprint)
         {
+            string safePath = (!string.IsNullOrEmpty(xrefPath) && xrefPath.Length > 200)
+                ? ("SHA256:" + ComputeShortHash(xrefPath.ToLowerInvariant()))
+                : (xrefPath ?? string.Empty);
+
             ResultBuffer rb = new ResultBuffer(
                 new TypedValue((int)DxfCode.ExtendedDataRegAppName, ProxyRegAppName),
-                new TypedValue((int)DxfCode.ExtendedDataAsciiString, xrefName ?? string.Empty),
-                new TypedValue((int)DxfCode.ExtendedDataAsciiString, xrefPath ?? string.Empty),
-                new TypedValue((int)DxfCode.ExtendedDataAsciiString, originHandle ?? string.Empty),
-                new TypedValue((int)DxfCode.ExtendedDataAsciiString, fingerprint ?? string.Empty)
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, SafeXDataString(xrefName, 200)),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, safePath),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, SafeXDataString(originHandle, 100)),
+                new TypedValue((int)DxfCode.ExtendedDataAsciiString, SafeXDataString(fingerprint, 200))
             );
             ent.XData = rb;
         }
@@ -476,19 +544,12 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         return false;
                     }
 
-                    List<ObjectId> unlockedLayers = new List<ObjectId>();
-                    UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
-                    br.UpgradeOpen();
-
                     newSession.XrefRefHandle = br.Handle.ToString();
                     hostSpaceId = br.OwnerId;
                     newSession.OwnerSpaceHandle = hostSpaceId.Handle.ToString();
                     blkTransform = br.BlockTransform;
                     newSession.FromMatrix3d(blkTransform);
-                    br.Visible = false;
                     EnsureRegApp(hostDb, tr);
-
-                    RestoreLockedLayers(tr, unlockedLayers);
                     tr.Commit();
                 }
 
@@ -560,6 +621,32 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 WriteProxyXData(clonedEnt, target.XrefName, target.XrefFilePath, hStr, fp);
                                 unpackedCount++;
                             }
+
+                            // 克隆完成后再隐藏原外部参照，避免克隆期间画面出现空窗黑屏
+                            BlockReference origBr = trHost.GetObject(target.XrefRefId, OpenMode.ForRead) as BlockReference;
+                            if (origBr != null && !origBr.IsErased)
+                            {
+                                UnlockEntityLayerIfNeeded(trHost, origBr, unlockedHostLayers);
+                                origBr.UpgradeOpen();
+                                origBr.Visible = false;
+                            }
+
+                            RestoreLockedLayers(trHost, unlockedHostLayers);
+                            trHost.Commit();
+                        }
+                    }
+                    else
+                    {
+                        using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
+                        {
+                            List<ObjectId> unlockedHostLayers = new List<ObjectId>();
+                            BlockReference origBr = trHost.GetObject(target.XrefRefId, OpenMode.ForRead) as BlockReference;
+                            if (origBr != null && !origBr.IsErased)
+                            {
+                                UnlockEntityLayerIfNeeded(trHost, origBr, unlockedHostLayers);
+                                origBr.UpgradeOpen();
+                                origBr.Visible = false;
+                            }
                             RestoreLockedLayers(trHost, unlockedHostLayers);
                             trHost.Commit();
                         }
@@ -576,7 +663,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 SaveSessions(hostDb, sessions);
             }
 
-            ed.Regen();
+            try { ed.UpdateScreen(); } catch { }
             message = string.Format("已无感展开参照【{0}】（共 {1} 个图元）！现在可像普通图元一样自由编辑，完成后按 Ctrl+S 或点「同步收拢(XTB)」自动回写。", target.XrefName, unpackedCount);
             ed.WriteMessage("\n★ [XY工具箱] " + message);
             return true;
@@ -678,7 +765,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                             string xName, xPath, originH, oldFp;
                             if (TryReadProxyXData(ent, out xName, out xPath, out originH, out oldFp))
                             {
-                                if (!xPath.Equals(session.XrefFilePath, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (!IsSameXrefPath(xPath, session.XrefFilePath)) continue;
 
                                 allEntitiesToCleanupFromHost.Add(eid);
                                 if (!existingByOriginHandle.ContainsKey(originH))
@@ -926,7 +1013,12 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 }
             }
 
-            XrefQuickEditService.ForceRefreshXrefDisplay(doc, true);
+            try
+            {
+                ed.UpdateScreen();
+                Autodesk.AutoCAD.ApplicationServices.Application.UpdateScreen();
+            }
+            catch { }
             if (totalModified == 0 && totalAdded == 0 && totalDeleted == 0)
             {
                 LastSyncSummary = string.Format("{0:HH:mm:ss} 已还原参照（未检测到有效改动）", DateTime.Now);
@@ -961,6 +1053,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     if (!string.IsNullOrEmpty(sessions[i].XrefFilePath))
                     {
                         sessionPaths.Add(sessions[i].XrefFilePath);
+                        sessionPaths.Add("SHA256:" + ComputeShortHash(sessions[i].XrefFilePath.ToLowerInvariant()));
                     }
                 }
             }
