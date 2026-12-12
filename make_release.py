@@ -57,7 +57,8 @@ white_list = [
     "【一键升级并重启CAD】.bat",
     "【一键卸载】彻底清理还原.bat",
     "使用说明与快捷键速查.txt",
-    "README.txt"
+    "README.txt",
+    "LICENSE"
 ]
 
 # 4.1 提取核心 DLL (仅打包母体与当前最新代号 DLL，不打包陈旧版本)

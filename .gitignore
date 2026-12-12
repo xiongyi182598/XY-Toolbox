@@ -30,6 +30,13 @@ last_flip_rules.json
 palette_state.ini
 *.xyrule
 
+# 本地 AI 密钥与敏感配置（严禁提交到仓库）
+workflow_ai_config.json
+*secret*
+*.key
+.env
+.env.*
+
 __pycache__/
 
 # Runtime configs & hot-update staging DLLs

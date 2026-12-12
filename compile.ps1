@@ -41,6 +41,7 @@ $refs = @(
 )
 
 $sources = @(
+    "AssemblyInfo.cs",
     "XY_Toolbox.cs",
     "BlockTextUprightPanel.cs",
     "ViewportLayerForm.cs",

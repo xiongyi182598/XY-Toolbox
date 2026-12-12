@@ -43,7 +43,7 @@ namespace XY_Toolbox
     {
         // 本地当前版本常量
         public const string CURRENT_VERSION = "1.5.5";
-        public const int CURRENT_VERSION_CODE = 305;
+        public const int CURRENT_VERSION_CODE = 306;
         public const string GITHUB_REPO_URL = "https://github.com/xiongyi182598/XY-Toolbox";
 
         // 多镜像版本信息地址源（优先国内加速通道）
