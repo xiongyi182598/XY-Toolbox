@@ -163,6 +163,33 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             return list != null && list.Count > 0;
         }
 
+        /// <summary>
+        /// 获取当前图纸活跃代理会话快照（供渲染淡显服务同步状态）
+        /// </summary>
+        public static List<XrefProxySession> GetActiveSessionsSnapshot(Database db)
+        {
+            return LoadSessions(db);
+        }
+
+        /// <summary>
+        /// 快速判断图元是否带有代理展开 XData 标记（用于渲染层 O(1) 过滤）
+        /// </summary>
+        public static bool HasProxyXDataFast(Entity ent)
+        {
+            if (ent == null) return false;
+            try
+            {
+                using (ResultBuffer rb = ent.GetXDataForApplication(ProxyRegAppName))
+                {
+                    return rb != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static List<XrefProxySession> LoadSessions(Database db)
         {
             List<XrefProxySession> result = new List<XrefProxySession>();
@@ -329,7 +356,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 else if (ent is BlockReference)
                 {
                     BlockReference br = (BlockReference)ent;
-                    extra = string.Format(CultureInfo.InvariantCulture, "B:{0}|{1:F3},{2:F3}|R{3:F4}|S{4:F3},{5:F3}", br.Name, br.Position.X, br.Position.Y, br.Rotation, br.ScaleFactors.X, br.ScaleFactors.Y);
+                    string defDigest = ComputeBlockDefinitionDigest(br);
+                    extra = string.Format(CultureInfo.InvariantCulture, "B:{0}|{1:F3},{2:F3}|R{3:F4}|S{4:F3},{5:F3}|{6}", br.Name, br.Position.X, br.Position.Y, br.Rotation, br.ScaleFactors.X, br.ScaleFactors.Y, defDigest);
                 }
                 else if (ent is Circle)
                 {
@@ -366,6 +394,66 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 maxStr,
                 extra);
             return rawFp.Length > 120 ? ComputeShortHash(rawFp) : rawFp;
+        }
+
+        private static string ComputeBlockDefinitionDigest(BlockReference br)
+        {
+            if (br == null || br.Database == null || br.BlockTableRecord == ObjectId.Null) return string.Empty;
+            try
+            {
+                Transaction tr = br.Database.TransactionManager.TopTransaction;
+                if (tr == null) return string.Empty;
+
+                BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead, false) as BlockTableRecord;
+                if (btr == null || btr.IsFromExternalReference || btr.IsLayout) return string.Empty;
+
+                StringBuilder sb = new StringBuilder();
+                int subCount = 0;
+                foreach (ObjectId subId in btr)
+                {
+                    if (subId.IsNull || subId.IsErased) continue;
+                    Entity sub = tr.GetObject(subId, OpenMode.ForRead, false) as Entity;
+                    if (sub == null || sub.IsErased) continue;
+
+                    subCount++;
+                    sb.Append(sub.GetType().Name).Append(':').Append(sub.ColorIndex).Append(':');
+                    if (sub is Line)
+                    {
+                        Line l = (Line)sub;
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "{0:F2},{1:F2}->{2:F2},{3:F2};", l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y);
+                    }
+                    else if (sub is Polyline)
+                    {
+                        Polyline pl = (Polyline)sub;
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "V{0}|L{1:F2};", pl.NumberOfVertices, pl.Length);
+                    }
+                    else if (sub is Circle)
+                    {
+                        Circle c = (Circle)sub;
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "C{0:F2},{1:F2}|R{2:F2};", c.Center.X, c.Center.Y, c.Radius);
+                    }
+                    else if (sub is DBText)
+                    {
+                        DBText t = (DBText)sub;
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "T{0}|{1:F2},{2:F2};", t.TextString, t.Position.X, t.Position.Y);
+                    }
+                    else if (sub is MText)
+                    {
+                        MText mt = (MText)sub;
+                        sb.AppendFormat(CultureInfo.InvariantCulture, "M{0}|{1:F2},{2:F2};", mt.Contents, mt.Location.X, mt.Location.Y);
+                    }
+                    else
+                    {
+                        sb.Append(';');
+                    }
+                }
+                sb.Insert(0, subCount.ToString(CultureInfo.InvariantCulture) + "#");
+                return ComputeShortHash(sb.ToString());
+            }
+            catch
+            {
+                return string.Empty;
+            }
         }
 
         private static string ComputeShortHash(string input)
@@ -592,19 +680,18 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
                     if (srcIds.Count > 0)
                     {
-                        IdMapping idMap = new IdMapping();
-                        xrefDb.WblockCloneObjects(srcIds, hostSpaceId, idMap, DuplicateRecordCloning.Ignore, false);
+                        int skippedProxyOnUnpack;
+                        Dictionary<ObjectId, ObjectId> clonedMap = SafeWblockCloneObjects(xrefDb, srcIds, hostSpaceId, out skippedProxyOnUnpack);
 
                         using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
                         {
                             List<ObjectId> unlockedHostLayers = new List<ObjectId>();
                             foreach (ObjectId srcId in srcIds)
                             {
-                                if (!idMap.Contains(srcId)) continue;
-                                IdPair pair = idMap[srcId];
-                                if (pair == null || !pair.IsCloned || pair.Value == ObjectId.Null) continue;
+                                ObjectId destId;
+                                if (!clonedMap.TryGetValue(srcId, out destId) || destId == ObjectId.Null) continue;
 
-                                Entity clonedEnt = trHost.GetObject(pair.Value, OpenMode.ForRead) as Entity;
+                                Entity clonedEnt = trHost.GetObject(destId, OpenMode.ForRead) as Entity;
                                 if (clonedEnt == null) continue;
 
                                 UnlockEntityLayerIfNeeded(trHost, clonedEnt, unlockedHostLayers);
@@ -663,6 +750,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 SaveSessions(hostDb, sessions);
             }
 
+            XrefHostFadeService.SyncWithDocument(doc, true);
             try { ed.UpdateScreen(); } catch { }
             message = string.Format("已无感展开参照【{0}】（共 {1} 个图元）！现在可像普通图元一样自由编辑，完成后按 Ctrl+S 或点「同步收拢(XTB)」自动回写。", target.XrefName, unpackedCount);
             ed.WriteMessage("\n★ [XY工具箱] " + message);
@@ -826,6 +914,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     List<string> handlesToDeleteInXref = new List<string>();
                     ObjectIdCollection idsToCloneToXref = new ObjectIdCollection();
                     List<string> replaceOldHandles = new List<string>();
+                    Dictionary<string, ObjectId> replaceSourceIdByHandle = new Dictionary<string, ObjectId>(StringComparer.OrdinalIgnoreCase);
 
                     for (int hIdx = 0; hIdx < session.OriginalHandles.Count; hIdx++)
                     {
@@ -843,6 +932,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                             {
                                 idsToCloneToXref.Add(firstId);
                                 replaceOldHandles.Add(origH);
+                                replaceSourceIdByHandle[origH] = firstId;
                                 totalModified++;
                             }
                             // 同一 Handle 多出的克隆/分裂副本：作为新增写入
@@ -863,10 +953,18 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     bool hasAnyChanges = handlesToDeleteInXref.Count > 0 || idsToCloneToXref.Count > 0;
                     if (hasAnyChanges)
                     {
+                        Dictionary<string, ObjectId> modifiedBlockDefsByName = CollectModifiedBlockDefinitions(hostDb, idsToCloneToXref);
+
                         using (Database xrefDb = new Database(false, true))
                         {
                             xrefDb.ReadDwgFile(session.XrefFilePath, FileShare.ReadWrite, true, "");
                             xrefDb.CloseInput(true);
+
+                            // 若用户在解开期间用 REFEDIT 修改了二级块定义内部，先同步覆盖源 DWG 中的同名块定义
+                            if (modifiedBlockDefsByName.Count > 0)
+                            {
+                                SyncModifiedBlockDefinitionsToXref(hostDb, xrefDb, modifiedBlockDefsByName);
+                            }
 
                             ObjectId xrefMsId;
                             using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
@@ -876,10 +974,11 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 trX.Commit();
                             }
 
-                            IdMapping idMap = new IdMapping();
+                            Dictionary<ObjectId, ObjectId> clonedMap = new Dictionary<ObjectId, ObjectId>();
+                            int skippedProxyCount = 0;
                             if (idsToCloneToXref.Count > 0)
                             {
-                                hostDb.WblockCloneObjects(idsToCloneToXref, xrefMsId, idMap, DuplicateRecordCloning.Ignore, false);
+                                clonedMap = SafeWblockCloneObjects(hostDb, idsToCloneToXref, xrefMsId, out skippedProxyCount);
                             }
 
                             using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
@@ -890,11 +989,10 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 // 变换新克隆的图元并剥离 XData 与 Xref| 前缀
                                 foreach (ObjectId srcId in idsToCloneToXref)
                                 {
-                                    if (!idMap.Contains(srcId)) continue;
-                                    IdPair pair = idMap[srcId];
-                                    if (pair == null || !pair.IsCloned || pair.Value == ObjectId.Null) continue;
+                                    ObjectId destId;
+                                    if (!clonedMap.TryGetValue(srcId, out destId) || destId == ObjectId.Null) continue;
 
-                                    Entity ent = trX.GetObject(pair.Value, OpenMode.ForRead) as Entity;
+                                    Entity ent = trX.GetObject(destId, OpenMode.ForRead) as Entity;
                                     if (ent == null) continue;
 
                                     UnlockEntityLayerIfNeeded(trX, ent, unlockedXrefLayers);
@@ -941,8 +1039,18 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
 
                                 for (int r = 0; r < replaceOldHandles.Count; r++)
                                 {
+                                    string oldHandleStr = replaceOldHandles[r];
+                                    ObjectId srcForReplace;
+                                    // 仅当新图元确实克隆成功时才删除旧图元，防止代理实体克隆被跳过时误删底图原图元
+                                    if (replaceSourceIdByHandle.TryGetValue(oldHandleStr, out srcForReplace) &&
+                                        !clonedMap.ContainsKey(srcForReplace))
+                                    {
+                                        if (totalModified > 0) totalModified--;
+                                        continue;
+                                    }
+
                                     ObjectId oldId;
-                                    if (xrefDb.TryGetObjectId(ParseHandle(replaceOldHandles[r]), out oldId) && oldId.IsValid && !oldId.IsErased)
+                                    if (xrefDb.TryGetObjectId(ParseHandle(oldHandleStr), out oldId) && oldId.IsValid && !oldId.IsErased)
                                     {
                                         Entity repEnt = trX.GetObject(oldId, OpenMode.ForRead) as Entity;
                                         if (repEnt != null)
@@ -964,7 +1072,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         }
                     }
 
-                    // 清理宿主图上的临时展开图元，恢复原 BlockReference 显示
+                    // 清理宿主图上的临时展开图元，恢复原 BlockReference 显示，并收集可清理的临时二级块定义
+                    List<ObjectId> candidateBtrsToPurge = new List<ObjectId>();
                     using (Transaction trClean = hostDb.TransactionManager.StartTransaction())
                     {
                         List<ObjectId> unlockedLayers = new List<ObjectId>();
@@ -976,6 +1085,11 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 Entity cent = trClean.GetObject(cid, OpenMode.ForRead) as Entity;
                                 if (cent != null)
                                 {
+                                    BlockReference subBr = cent as BlockReference;
+                                    if (subBr != null && subBr.BlockTableRecord != ObjectId.Null && !candidateBtrsToPurge.Contains(subBr.BlockTableRecord))
+                                    {
+                                        candidateBtrsToPurge.Add(subBr.BlockTableRecord);
+                                    }
                                     UnlockEntityLayerIfNeeded(trClean, cent, unlockedLayers);
                                     cent.UpgradeOpen();
                                     cent.Erase();
@@ -998,7 +1112,10 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                         trClean.Commit();
                     }
 
-                    if (hasAnyChanges && xrefBtrId != ObjectId.Null && !reloadBtrIds.Contains(xrefBtrId))
+                    // 清理宿主图残留的零引用临时二级块定义，防止下次解开参照时复用旧缓存
+                    PurgeUnusedBlockDefinitions(hostDb, candidateBtrsToPurge);
+
+                    if (xrefBtrId != ObjectId.Null && !reloadBtrIds.Contains(xrefBtrId))
                     {
                         reloadBtrIds.Add(xrefBtrId);
                     }
@@ -1013,12 +1130,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 }
             }
 
-            try
-            {
-                ed.UpdateScreen();
-                Autodesk.AutoCAD.ApplicationServices.Application.UpdateScreen();
-            }
-            catch { }
+            XrefHostFadeService.SyncWithDocument(doc, true);
+            XrefQuickEditService.ForceRefreshXrefDisplay(doc, true);
             if (totalModified == 0 && totalAdded == 0 && totalDeleted == 0)
             {
                 LastSyncSummary = string.Format("{0:HH:mm:ss} 已还原参照（未检测到有效改动）", DateTime.Now);
@@ -1061,6 +1174,8 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             int cleanedEntCount = 0;
             int overlapCleanedCount = 0;
             int restoredXrefCount = 0;
+            List<ObjectId> candidateBtrsToPurge = new List<ObjectId>();
+            ObjectIdCollection reloadBtrIds = new ObjectIdCollection();
 
             using (DocumentLock dl = doc.LockDocument())
             {
@@ -1110,6 +1225,11 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                             {
                                 if (sessionPaths.Count == 0 || string.IsNullOrEmpty(xPath) || sessionPaths.Contains(xPath))
                                 {
+                                    BlockReference subBr = ent as BlockReference;
+                                    if (subBr != null && subBr.BlockTableRecord != ObjectId.Null && !candidateBtrsToPurge.Contains(subBr.BlockTableRecord))
+                                    {
+                                        candidateBtrsToPurge.Add(subBr.BlockTableRecord);
+                                    }
                                     UnlockEntityLayerIfNeeded(tr, ent, unlockedLayers);
                                     ent.UpgradeOpen();
                                     ent.Erase();
@@ -1125,6 +1245,10 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                                 BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
                                 if (btr != null && btr.IsFromExternalReference)
                                 {
+                                    if (!reloadBtrIds.Contains(br.BlockTableRecord))
+                                    {
+                                        reloadBtrIds.Add(br.BlockTableRecord);
+                                    }
                                     if (!br.Visible)
                                     {
                                         UnlockEntityLayerIfNeeded(tr, br, unlockedLayers);
@@ -1293,9 +1417,21 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                     tr.Commit();
                 }
 
+                PurgeUnusedBlockDefinitions(hostDb, candidateBtrsToPurge);
                 SaveSessions(hostDb, new List<XrefProxySession>());
+
+                if (reloadBtrIds.Count > 0)
+                {
+                    try
+                    {
+                        XrefQuickEditService.EnsureVisRetain();
+                        hostDb.ReloadXrefs(reloadBtrIds);
+                    }
+                    catch { }
+                }
             }
 
+            XrefHostFadeService.SyncWithDocument(doc, true);
             XrefQuickEditService.ForceRefreshXrefDisplay(doc, true);
             int totalCleaned = cleanedEntCount + overlapCleanedCount;
             if (totalCleaned == 0 && restoredXrefCount == 0)
@@ -1309,6 +1445,262 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 totalCleaned, cleanedEntCount, overlapCleanedCount, restoredXrefCount);
             doc.Editor.WriteMessage("\n★ [外参快改] " + message);
             return true;
+        }
+
+        /// <summary>
+        /// 安全跨库克隆：预先过滤禁止克隆的 ProxyEntity，若遇到嵌套或未声明限制触发 eNotAllowedForThisProxy，
+        /// 自动采用二分拆批隔离坏对象，确保其余所有正常图元成功写入，彻底消除崩溃。
+        /// </summary>
+        private static Dictionary<ObjectId, ObjectId> SafeWblockCloneObjects(
+            Database srcDb,
+            ObjectIdCollection rawIds,
+            ObjectId destOwnerId,
+            out int skippedProxyCount)
+        {
+            Dictionary<ObjectId, ObjectId> result = new Dictionary<ObjectId, ObjectId>();
+            skippedProxyCount = 0;
+            if (srcDb == null || rawIds == null || rawIds.Count == 0 || destOwnerId == ObjectId.Null)
+            {
+                return result;
+            }
+
+            List<ObjectId> filtered = new List<ObjectId>(rawIds.Count);
+            using (Transaction tr = srcDb.TransactionManager.StartTransaction())
+            {
+                foreach (ObjectId id in rawIds)
+                {
+                    if (id.IsNull || !id.IsValid || id.IsErased) continue;
+                    DBObject obj = tr.GetObject(id, OpenMode.ForRead, false);
+                    if (obj == null || obj.IsErased) continue;
+
+                    ProxyEntity proxy = obj as ProxyEntity;
+                    if (proxy != null)
+                    {
+                        // ProxyFlags bit 0x80 (128) = CloningAllowed
+                        if ((proxy.ProxyFlags & 128) == 0)
+                        {
+                            skippedProxyCount++;
+                            continue;
+                        }
+                    }
+                    filtered.Add(id);
+                }
+                tr.Commit();
+            }
+
+            if (filtered.Count > 0)
+            {
+                CloneBatchRecursive(srcDb, filtered, 0, filtered.Count, destOwnerId, result, ref skippedProxyCount);
+            }
+            return result;
+        }
+
+        private static void CloneBatchRecursive(
+            Database srcDb,
+            List<ObjectId> ids,
+            int start,
+            int count,
+            ObjectId destOwnerId,
+            Dictionary<ObjectId, ObjectId> result,
+            ref int skippedProxyCount)
+        {
+            if (count <= 0) return;
+
+            ObjectIdCollection batch = new ObjectIdCollection();
+            for (int i = 0; i < count; i++)
+            {
+                batch.Add(ids[start + i]);
+            }
+
+            try
+            {
+                IdMapping map = new IdMapping();
+                srcDb.WblockCloneObjects(batch, destOwnerId, map, DuplicateRecordCloning.Ignore, false);
+                for (int i = 0; i < count; i++)
+                {
+                    ObjectId sid = ids[start + i];
+                    if (map.Contains(sid))
+                    {
+                        IdPair pair = map[sid];
+                        if (pair != null && pair.IsCloned && pair.Value != ObjectId.Null)
+                        {
+                            result[sid] = pair.Value;
+                        }
+                    }
+                }
+            }
+            catch (Autodesk.AutoCAD.Runtime.Exception)
+            {
+                if (count == 1)
+                {
+                    skippedProxyCount++;
+                    return;
+                }
+
+                int half = count / 2;
+                CloneBatchRecursive(srcDb, ids, start, half, destOwnerId, result, ref skippedProxyCount);
+                CloneBatchRecursive(srcDb, ids, start + half, count - half, destOwnerId, result, ref skippedProxyCount);
+            }
+        }
+
+        private static Dictionary<string, ObjectId> CollectModifiedBlockDefinitions(Database hostDb, ObjectIdCollection idsToCloneToXref)
+        {
+            Dictionary<string, ObjectId> result = new Dictionary<string, ObjectId>(StringComparer.OrdinalIgnoreCase);
+            if (hostDb == null || idsToCloneToXref == null || idsToCloneToXref.Count == 0) return result;
+
+            try
+            {
+                using (Transaction tr = hostDb.TransactionManager.StartTransaction())
+                {
+                    foreach (ObjectId id in idsToCloneToXref)
+                    {
+                        if (id.IsNull || !id.IsValid || id.IsErased) continue;
+                        BlockReference br = tr.GetObject(id, OpenMode.ForRead, false) as BlockReference;
+                        if (br == null || br.BlockTableRecord == ObjectId.Null) continue;
+
+                        BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead, false) as BlockTableRecord;
+                        if (btr == null || btr.IsFromExternalReference || btr.IsLayout || string.IsNullOrEmpty(btr.Name)) continue;
+
+                        if (!result.ContainsKey(btr.Name))
+                        {
+                            result[btr.Name] = btr.ObjectId;
+                        }
+                    }
+                    tr.Commit();
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        private static void SyncModifiedBlockDefinitionsToXref(Database hostDb, Database xrefDb, Dictionary<string, ObjectId> modifiedBlockDefsByName)
+        {
+            if (hostDb == null || xrefDb == null || modifiedBlockDefsByName == null || modifiedBlockDefsByName.Count == 0) return;
+
+            foreach (KeyValuePair<string, ObjectId> kv in modifiedBlockDefsByName)
+            {
+                string blockName = kv.Key;
+                ObjectId hostBtrId = kv.Value;
+                if (string.IsNullOrEmpty(blockName) || hostBtrId == ObjectId.Null) continue;
+
+                try
+                {
+                    ObjectId xrefBtrId = ObjectId.Null;
+                    using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
+                    {
+                        BlockTable xbt = (BlockTable)trX.GetObject(xrefDb.BlockTableId, OpenMode.ForRead);
+                        if (xbt.Has(blockName))
+                        {
+                            BlockTableRecord xBtr = trX.GetObject(xbt[blockName], OpenMode.ForRead) as BlockTableRecord;
+                            if (xBtr != null && !xBtr.IsFromExternalReference && !xBtr.IsLayout)
+                            {
+                                xrefBtrId = xBtr.ObjectId;
+                                xBtr.UpgradeOpen();
+                                foreach (ObjectId oldSubId in xBtr)
+                                {
+                                    if (oldSubId.IsNull || !oldSubId.IsValid || oldSubId.IsErased) continue;
+                                    DBObject oldSub = trX.GetObject(oldSubId, OpenMode.ForWrite, false);
+                                    if (oldSub != null && !oldSub.IsErased)
+                                    {
+                                        oldSub.Erase();
+                                    }
+                                }
+                            }
+                        }
+                        trX.Commit();
+                    }
+
+                    if (xrefBtrId == ObjectId.Null) continue;
+
+                    ObjectIdCollection hostSubIds = new ObjectIdCollection();
+                    using (Transaction trH = hostDb.TransactionManager.StartTransaction())
+                    {
+                        BlockTableRecord hBtr = trH.GetObject(hostBtrId, OpenMode.ForRead, false) as BlockTableRecord;
+                        if (hBtr != null)
+                        {
+                            foreach (ObjectId subId in hBtr)
+                            {
+                                if (subId.IsNull || !subId.IsValid || subId.IsErased) continue;
+                                hostSubIds.Add(subId);
+                            }
+                        }
+                        trH.Commit();
+                    }
+
+                    if (hostSubIds.Count > 0)
+                    {
+                        int skipped;
+                        Dictionary<ObjectId, ObjectId> clonedSubMap = SafeWblockCloneObjects(hostDb, hostSubIds, xrefBtrId, out skipped);
+
+                        using (Transaction trCleanX = xrefDb.TransactionManager.StartTransaction())
+                        {
+                            LayerTable xlt = (LayerTable)trCleanX.GetObject(xrefDb.LayerTableId, OpenMode.ForRead);
+                            foreach (ObjectId destSubId in clonedSubMap.Values)
+                            {
+                                if (destSubId.IsNull || !destSubId.IsValid || destSubId.IsErased) continue;
+                                Entity subEnt = trCleanX.GetObject(destSubId, OpenMode.ForRead, false) as Entity;
+                                if (subEnt == null) continue;
+
+                                subEnt.UpgradeOpen();
+                                try
+                                {
+                                    string curLay = subEnt.Layer;
+                                    int pIdx = curLay.LastIndexOf('|');
+                                    if (pIdx >= 0 && pIdx < curLay.Length - 1)
+                                    {
+                                        string clean = curLay.Substring(pIdx + 1);
+                                        if (xlt.Has(clean)) subEnt.Layer = clean;
+                                    }
+                                }
+                                catch { }
+
+                                try
+                                {
+                                    subEnt.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, ProxyRegAppName));
+                                }
+                                catch { }
+                            }
+                            trCleanX.Commit();
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void PurgeUnusedBlockDefinitions(Database db, List<ObjectId> candidateBtrIds)
+        {
+            if (db == null || candidateBtrIds == null || candidateBtrIds.Count == 0) return;
+            try
+            {
+                ObjectIdCollection toPurge = new ObjectIdCollection();
+                for (int i = 0; i < candidateBtrIds.Count; i++)
+                {
+                    ObjectId id = candidateBtrIds[i];
+                    if (!id.IsNull && id.IsValid && !id.IsErased && !toPurge.Contains(id))
+                    {
+                        toPurge.Add(id);
+                    }
+                }
+                if (toPurge.Count == 0) return;
+
+                db.Purge(toPurge);
+                if (toPurge.Count == 0) return;
+
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    foreach (ObjectId pid in toPurge)
+                    {
+                        if (pid.IsNull || !pid.IsValid || pid.IsErased) continue;
+                        BlockTableRecord btr = tr.GetObject(pid, OpenMode.ForRead, false) as BlockTableRecord;
+                        if (btr == null || btr.IsFromExternalReference || btr.IsLayout) continue;
+                        btr.UpgradeOpen();
+                        btr.Erase();
+                    }
+                    tr.Commit();
+                }
+            }
+            catch { }
         }
     }
 }

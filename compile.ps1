@@ -42,6 +42,7 @@ $refs = @(
 
 $sources = @(
     "XY_Toolbox.cs",
+    "BlockTextUprightPanel.cs",
     "ViewportLayerForm.cs",
     "UpdateService.cs",
     "LayerCompareForm.cs",
@@ -102,6 +103,7 @@ $sources = @(
     "WorkflowEngine\UI\WorkflowWorkbenchDialog.cs",
     "WorkflowEngine\Commands\WorkflowCommands.cs",
     "XrefQuickEditWorkbench\XrefQuickEditService.cs",
+    "XrefQuickEditWorkbench\XrefHostFadeService.cs",
     "XrefQuickEditWorkbench\XrefProxyEditEngine.cs",
     "XrefQuickEditWorkbench\XrefQuickEditFloatingBar.cs"
 )

@@ -83,18 +83,35 @@ for filename in white_list:
 
 print(f"[OK] 成功提取 {copied} 个核心运行时文件 (源码100%安全隔离)")
 
-# 4.2 同步打包扩展子模块运行时 DLL（LinetypeMaker / ProjectSync）
+# 4.2 同步打包扩展子模块运行时 DLL（LinetypeMaker / ProjectSync / DynamicIsland）
 sub_plugins = [
     ("LinetypeMaker", "XY_LinetypeMaker.dll"),
     ("ProjectSync", "XY_ProjectSync.dll"),
+    ("DynamicIsland", "CadDynamicIsland.dll"),
 ]
 for sub_dir, dll_name in sub_plugins:
-    src_sub_dll = os.path.join(base_dir, sub_dir, dll_name)
-    if os.path.exists(src_sub_dll):
+    candidates = [os.path.join(base_dir, sub_dir, dll_name)]
+    if sub_dir == "DynamicIsland":
+        candidates = [
+            os.path.join(base_dir, "CadDynamicIsland", "bin", "Release", "net48", dll_name),
+            os.path.join(base_dir, sub_dir, dll_name + ".upd"),
+            os.path.join(base_dir, sub_dir, dll_name),
+        ]
+    existing = [p for p in candidates if os.path.exists(p)]
+    if existing:
+        src_sub_dll = max(existing, key=lambda p: os.path.getmtime(p))
         dst_sub_dir = os.path.join(stage_dir, sub_dir)
         os.makedirs(dst_sub_dir, exist_ok=True)
         shutil.copy2(src_sub_dll, os.path.join(dst_sub_dir, dll_name))
-        print(f"[OK] 已纳入子插件: {sub_dir}\\{dll_name}")
+        print(f"[OK] 已纳入子插件: {sub_dir}\\{dll_name} (来源: {os.path.relpath(src_sub_dll, base_dir)})")
+
+# 4.3 若存在灵动岛命令清单，一并纳入
+island_manifest = os.path.join(base_dir, "DynamicIsland", "xy_toolbox_commands.txt")
+if os.path.exists(island_manifest):
+    dst_island_dir = os.path.join(stage_dir, "DynamicIsland")
+    os.makedirs(dst_island_dir, exist_ok=True)
+    shutil.copy2(island_manifest, os.path.join(dst_island_dir, "xy_toolbox_commands.txt"))
+    print("[OK] 已纳入灵动岛命令清单: DynamicIsland\\xy_toolbox_commands.txt")
 
 # 5. 生成供初次分发的完整商业独立版 ZIP
 full_zip_name = f"XY工具箱_v{version}_完整绿色独立版.zip"

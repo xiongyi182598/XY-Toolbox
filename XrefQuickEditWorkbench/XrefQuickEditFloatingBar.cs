@@ -35,9 +35,12 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
         private Button btnDelFromXref;
         private Button btnUndoBackup;
         private Button btnBrightness;
+        private Button btnHostBrightness;
+        private Button btnBoxDelNestedBlocks;
         private Button btnRelativePath;
         private Button btnBindXrefs;
         private ContextMenuStrip _brightnessMenu;
+        private ContextMenuStrip _hostBrightnessMenu;
         private ContextMenuStrip _bindMenu;
         private CheckBox chkAutoSyncOnSave;
         private Label lblStatus;
@@ -98,7 +101,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
         {
             this.AutoScaleMode = AutoScaleMode.None;
             this.Text = "外参快改";
-            this.Size = new Size(422, 228);
+            this.Size = new Size(422, 268);
             this.FormBorderStyle = FormBorderStyle.None;
             this.StartPosition = FormStartPosition.CenterScreen;
             this.TopMost = true;
@@ -157,28 +160,28 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             int btnH = 32;
 
             // 第一排：主流程
-            btnUnpackProxy = CreateActionButton("解开底图 (XZK)", new Point(col1, 44), new Size(btnW, btnH), BgPrimary, System.Drawing.Color.White, BorderPrimary, BgPrimaryHover);
+            btnUnpackProxy = CreateActionButton("解开参照 (XZK)", new Point(col1, 44), new Size(btnW, btnH), BgPrimary, System.Drawing.Color.White, BorderPrimary, BgPrimaryHover);
             btnUnpackProxy.Click += BtnUnpackProxy_Click;
             _toolTip.SetToolTip(btnUnpackProxy, "把外部参照展开为普通图元直接编辑，修剪/拉伸/删除全支持。");
             this.Controls.Add(btnUnpackProxy);
 
-            btnCommitProxy = CreateActionButton("保存还原 (XTB)", new Point(col2, 44), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnCommitProxy = CreateActionButton("保存参照 (XTB)", new Point(col2, 44), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
             btnCommitProxy.Click += BtnCommitProxy_Click;
             _toolTip.SetToolTip(btnCommitProxy, "将改动写回原底图 DWG，还原参照并自动同步视口设置。");
             this.Controls.Add(btnCommitProxy);
 
-            btnDiscardProxy = CreateActionButton("放弃还原 (XFQ)", new Point(col3, 44), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnDiscardProxy = CreateActionButton("还原参照 (XFQ)", new Point(col3, 44), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
             btnDiscardProxy.Click += BtnDiscardProxy_Click;
             _toolTip.SetToolTip(btnDiscardProxy, "放弃本次改动，清理临时图元并恢复外部参照。");
             this.Controls.Add(btnDiscardProxy);
 
             // 第二排：快捷微调
-            btnPushToXref = CreateActionButton("塞进底图 (XTR)", new Point(col1, 84), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnPushToXref = CreateActionButton("塞进参照 (XTR)", new Point(col1, 84), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
             btnPushToXref.Click += BtnPushToXref_Click;
             _toolTip.SetToolTip(btnPushToXref, "选中当前图刚画好的图元，直接写入底图并重载。");
             this.Controls.Add(btnPushToXref);
 
-            btnDelFromXref = CreateActionButton("点删底图 (XWS)", new Point(col2, 84), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnDelFromXref = CreateActionButton("删除参照 (XWS)", new Point(col2, 84), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
             btnDelFromXref.Click += BtnDelFromXref_Click;
             _toolTip.SetToolTip(btnDelFromXref, "直接点选底图中多余的图元，从源 DWG 删除并重载。");
             this.Controls.Add(btnDelFromXref);
@@ -204,26 +207,42 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             _toolTip.SetToolTip(btnRelativePath, "一键将当前图纸中的所有外部参照路径转换为相对路径。");
             this.Controls.Add(btnRelativePath);
 
-            btnBindXrefs = CreateActionButton("一键解绑 (XJB)", new Point(col3, 124), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnBindXrefs = CreateActionButton("解绑参照 (XJB)", new Point(col3, 124), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
             btnBindXrefs.Click += BtnBindXrefs_Click;
             _toolTip.SetToolTip(btnBindXrefs, "左键一键解绑（插入绑定为内部块，无前缀）；右键可选保留前缀绑定。");
             _bindMenu = BuildBindContextMenu();
             btnBindXrefs.ContextMenuStrip = _bindMenu;
             this.Controls.Add(btnBindXrefs);
 
+            // 第四排：解开底图时的外部主图亮度调节
+            btnHostBrightness = CreateActionButton(
+                string.Format("外图: {0}% (XWB)", XrefHostFadeService.GetHostBrightnessPercent()),
+                new Point(col1, 164), new Size(btnW, btnH),
+                BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnHostBrightness.Click += BtnHostBrightness_Click;
+            _toolTip.SetToolTip(btnHostBrightness, "解开底图时调节参照以外主图图形的亮度（左键循环 100%/70%/50%/30%/15%，右键直选，默认 50%）。");
+            _hostBrightnessMenu = BuildHostBrightnessContextMenu();
+            btnHostBrightness.ContextMenuStrip = _hostBrightnessMenu;
+            this.Controls.Add(btnHostBrightness);
+
+            btnBoxDelNestedBlocks = CreateActionButton("框删二级块 (XEJ)", new Point(col2, 164), new Size(btnW, btnH), BgNeutral, TextNeutral, BorderNeutral, BgNeutralHover);
+            btnBoxDelNestedBlocks.Click += BtnBoxDelNestedBlocks_Click;
+            _toolTip.SetToolTip(btnBoxDelNestedBlocks, "拉框删除外部参照底图内的二级普通块（左→右窗选包容，右→左交叉碰撞），免疫墙线与文字，支持撤回。");
+            this.Controls.Add(btnBoxDelNestedBlocks);
+
             pnlFooterLine = new Panel();
-            pnlFooterLine.Location = new Point(14, 166);
+            pnlFooterLine.Location = new Point(14, 206);
             pnlFooterLine.Size = new Size(394, 1);
             pnlFooterLine.BackColor = LineColor;
             this.Controls.Add(pnlFooterLine);
 
-            // 第四排：Ctrl+S 自动同步开关
+            // 第五排：Ctrl+S 自动同步开关
             chkAutoSyncOnSave = new CheckBox();
             chkAutoSyncOnSave.Text = "Ctrl+S 保存时自动写回并还原底图";
             chkAutoSyncOnSave.Checked = XrefProxyEditEngine.AutoSyncOnSave;
             chkAutoSyncOnSave.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular);
             chkAutoSyncOnSave.ForeColor = TextNeutral;
-            chkAutoSyncOnSave.Location = new Point(14, 175);
+            chkAutoSyncOnSave.Location = new Point(14, 215);
             chkAutoSyncOnSave.AutoSize = true;
             chkAutoSyncOnSave.CheckedChanged += delegate
             {
@@ -236,7 +255,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             lblStatus.Text = "未解开 · 点「解开底图」即可直接修改";
             lblStatus.Font = new Font("Microsoft YaHei UI", 8.2F, FontStyle.Regular);
             lblStatus.ForeColor = TextMuted;
-            lblStatus.Location = new Point(14, 201);
+            lblStatus.Location = new Point(14, 241);
             lblStatus.Size = new Size(394, 18);
             this.Controls.Add(lblStatus);
 
@@ -277,6 +296,7 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             if (this.IsDisposed) return;
 
             Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            XrefHostFadeService.SyncStateQuiet(doc);
             bool hasProxy = (doc != null && XrefProxyEditEngine.HasActiveProxySession(doc.Database));
 
             if (btnBrightness != null)
@@ -285,6 +305,27 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
                 if (btnBrightness.Text != brightText)
                 {
                     btnBrightness.Text = brightText;
+                }
+            }
+
+            if (btnHostBrightness != null)
+            {
+                int hostPct = XrefHostFadeService.GetHostBrightnessPercent();
+                string hostBrightText = string.Format("外图: {0}% (XWB)", hostPct);
+                if (btnHostBrightness.Text != hostBrightText)
+                {
+                    btnHostBrightness.Text = hostBrightText;
+                }
+
+                if (hasProxy && hostPct < 100)
+                {
+                    btnHostBrightness.ForeColor = System.Drawing.Color.FromArgb(130, 195, 240);
+                    btnHostBrightness.FlatAppearance.BorderColor = BorderPrimary;
+                }
+                else
+                {
+                    btnHostBrightness.ForeColor = TextNeutral;
+                    btnHostBrightness.FlatAppearance.BorderColor = BorderNeutral;
                 }
             }
 
@@ -432,6 +473,29 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             }
         }
 
+        private void BtnBoxDelNestedBlocks_Click(object sender, EventArgs e)
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+
+            this.Hide();
+            try
+            {
+                string msg;
+                bool ok = XrefQuickEditService.DeleteNestedBlocksInBoxFromXref(doc, out msg);
+                if (!string.IsNullOrEmpty(msg) && msg != "已取消操作。")
+                {
+                    MessageBox.Show(this, msg, ok ? "框删二级块完成" : "框删二级块", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                this.Show();
+                this.BringToFront();
+                RefreshState();
+            }
+        }
+
         private void BtnUndoBackup_Click(object sender, EventArgs e)
         {
             Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
@@ -493,6 +557,50 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             if (doc != null && !string.IsNullOrEmpty(msg))
             {
                 doc.Editor.WriteMessage("\n[XLD] " + msg);
+            }
+        }
+
+        private ContextMenuStrip BuildHostBrightnessContextMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            int[] percents = new int[] { 100, 70, 50, 30, 15 };
+            string[] labels = new string[]
+            {
+                "100% 原色（关闭外图淡显）",
+                "70% 微淡（较亮）",
+                "50% 适中（默认推荐）",
+                "30% 较暗（标准淡显）",
+                "15% 极暗（最大程度突出底图）"
+            };
+            for (int i = 0; i < percents.Length; i++)
+            {
+                int pct = percents[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(labels[i]);
+                item.Click += delegate
+                {
+                    Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+                    string msg;
+                    XrefHostFadeService.SetHostBrightnessPercent(doc, pct, out msg);
+                    RefreshState();
+                    if (doc != null && !string.IsNullOrEmpty(msg))
+                    {
+                        doc.Editor.WriteMessage("\n[XWB] " + msg);
+                    }
+                };
+                menu.Items.Add(item);
+            }
+            return menu;
+        }
+
+        private void BtnHostBrightness_Click(object sender, EventArgs e)
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            string msg;
+            XrefHostFadeService.CycleHostBrightness(doc, out msg);
+            RefreshState();
+            if (doc != null && !string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XWB] " + msg);
             }
         }
 
@@ -682,6 +790,31 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             if (!string.IsNullOrEmpty(msg))
             {
                 doc.Editor.WriteMessage("\n[XXD] " + msg);
+            }
+        }
+
+        [CommandMethod("XWB")]
+        public static void CmdCycleHostBrightness()
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            string msg;
+            XrefHostFadeService.CycleHostBrightness(doc, out msg);
+            if (!string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XWB] " + msg);
+            }
+        }
+
+        [CommandMethod("XEJ")]
+        public static void CmdBoxDeleteNestedBlocksInXref()
+        {
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc == null) return;
+            string msg;
+            if (!XrefQuickEditService.DeleteNestedBlocksInBoxFromXref(doc, out msg) && !string.IsNullOrEmpty(msg))
+            {
+                doc.Editor.WriteMessage("\n[XEJ] " + msg);
             }
         }
     }

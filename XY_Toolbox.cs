@@ -37,6 +37,7 @@ namespace XY_Deepening_Toolbox
                 System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(WorkTimeWorkbench.Commands.WorkTimeCommands).TypeHandle);
                 WorkTimeWorkbench.Services.WorkTimeTrackerService.Initialize();
                 Commands.EnsureDocumentShortcutSyncHooked();
+                BlockTextAutoGuardService.EnsureHooked();
                 try { Commands.ExportToolboxCommandsForDynamicIsland(Commands.GetApplicationDirectory()); } catch { }
                 global::XY_Toolbox.XrefQuickEditWorkbench.XrefProxyEditEngine.EnsureSaveHookAttached();
                 try
@@ -349,7 +350,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 276;
+        public static readonly int CurrentBuildVersion = 305;
 
         public static string GetApplicationDirectory()
         {
@@ -519,6 +520,7 @@ namespace XY_Deepening_Toolbox
 
                 string autoloadFile = System.IO.Path.Combine(appDir, "autoload.lsp").Replace("\\", "/");
                 string eraseFile = System.IO.Path.Combine(appDir, "xy_block_erase.lsp").Replace("\\", "/");
+                string uprightFile = System.IO.Path.Combine(appDir, "xy_block_attr_upright.lsp").Replace("\\", "/");
                 string shortcutsFile = EnsureShortcutsSyncedFromIni(false, false);
                 if (string.IsNullOrEmpty(shortcutsFile) || !System.IO.File.Exists(shortcutsFile))
                 {
@@ -529,8 +531,8 @@ namespace XY_Deepening_Toolbox
                     shortcutsFile = shortcutsFile.Replace("\\", "/");
                 }
 
-                string cmdStr = string.Format("(progn (if (findfile \"{0}\") (load \"{0}\" nil)) (if (findfile \"{1}\") (load \"{1}\" nil)) (if (findfile \"{2}\") (load \"{2}\" nil)) (princ))\n",
-                    autoloadFile, eraseFile, shortcutsFile);
+                string cmdStr = string.Format("(progn (if (findfile \"{0}\") (load \"{0}\" nil)) (if (findfile \"{1}\") (load \"{1}\" nil)) (if (findfile \"{2}\") (load \"{2}\" nil)) (if (findfile \"{3}\") (load \"{3}\" nil)) (princ))\n",
+                    autoloadFile, eraseFile, uprightFile, shortcutsFile);
 
                 doc.SendStringToExecute(cmdStr, false, false, false);
 
@@ -960,6 +962,8 @@ namespace XY_Deepening_Toolbox
             { "CMD_LAYER_WORKBENCH", "_.XDB" },
             { "CMD_VP_CLONE", "_.XSK" },
             { "CMD_BLOCK_ERASE", "c:XY_BLOCK_ERASE" },
+            { "CMD_BLOCK_ATTR_UPRIGHT", "c:XY_BLOCK_ATTR_UPRIGHT" },
+            { "CMD_UPRIGHT_PANEL", "_.XZZ" },
             { "CMD_BLOCK_COPY", "_.KFZ" },
             { "CMD_BLOCK_STYLE", "_.KYS" },
             { "CMD_FIX_TEXT", "_.FZW" },
@@ -1538,6 +1542,8 @@ namespace XY_Deepening_Toolbox
                     { "穿透复制", "KFZ", PickFirstShortcut(hk, "CMD_BLOCK_COPY", "XKFZ") },
                     { "块内改色与线型", "XY_BLOCKSTYLE", PickFirstShortcut(hk, "CMD_BLOCK_STYLE", "XKS") },
                     { "翻正反字", "XY_FIXTEXT", PickFirstShortcut(hk, "CMD_FIX_TEXT", "XFZ") },
+                    { "块字转正", "XKZZ", PickFirstShortcut(hk, "CMD_BLOCK_ATTR_UPRIGHT", "XKZ") },
+                    { "图块文字纠偏面板", "XZZ", PickFirstShortcut(hk, "CMD_UPRIGHT_PANEL", "XZZ") },
                     { "原位编块", "XSTRETCH", PickFirstShortcut(hk, "CMD_BLOCK_STRETCH", "XKB") },
                     { "门窗编号精修", "XY_MOVETEXT", PickFirstShortcut(hk, "CMD_MOVE_TEXT", "XMC") },
                     { "图块归零", "XGL", PickFirstShortcut(hk, "CMD_BLOCK_ZERO", "XGL") },
@@ -2324,6 +2330,7 @@ namespace XY_Deepening_Toolbox
                 new TypedValue((int)DxfCode.Start, "INSERT"),
                 new TypedValue((int)DxfCode.Start, "TEXT"),
                 new TypedValue((int)DxfCode.Start, "MTEXT"),
+                new TypedValue((int)DxfCode.Start, "MULTILEADER"),
                 new TypedValue((int)DxfCode.Operator, "OR>")
             };
             SelectionFilter filter = new SelectionFilter(tvs);
@@ -2334,172 +2341,111 @@ namespace XY_Deepening_Toolbox
                 return;
             }
 
-            int totalScanned = 0;
-            int attrFixed = 0;
-            int blockDefFixed = 0;
-            int plainFixed = 0;
-            int normalSkipped = 0;
+            List<ObjectId> selectedIds = new List<ObjectId>();
+            foreach (SelectedObject so in psr.Value)
+            {
+                if (so != null && !so.ObjectId.IsNull)
+                {
+                    selectedIds.Add(so.ObjectId);
+                }
+            }
 
+            XY_Toolbox.BlockTextUprightEngine.UprightSummary summary = null;
             using (doc.LockDocument())
             {
                 using (Transaction tr = db.TransactionManager.StartTransaction())
                 {
-                    BlockTable bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
-
-                    foreach (SelectedObject so in psr.Value)
-                    {
-                        if (so == null || so.ObjectId.IsNull) continue;
-                        totalScanned++;
-
-                        DBObject obj = tr.GetObject(so.ObjectId, OpenMode.ForRead);
-                        BlockReference blkRef = obj as BlockReference;
-                        if (blkRef != null)
-                        {
-                            Matrix3d tf = blkRef.BlockTransform;
-                            CoordinateSystem3d cs = tf.CoordinateSystem3d;
-                            double det = cs.Xaxis.CrossProduct(cs.Yaxis).DotProduct(cs.Zaxis);
-                            bool isBlockMirrored = (blkRef.ScaleFactors.X * blkRef.ScaleFactors.Y < -1e-6) || (det < -1e-6);
-
-                            // 优先获取动态块真正的母块定义 (如果是动态块，其真正的属性定义在 DynamicBlockTableRecord 中)
-                            ObjectId btrId = blkRef.IsDynamicBlock ? blkRef.DynamicBlockTableRecord : blkRef.BlockTableRecord;
-                            BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
-
-                            // 1. 处理属性文字：支持任意多次镜像后的动态翻正与设计位置还原
-                            if (blkRef.AttributeCollection != null && blkRef.AttributeCollection.Count > 0)
-                            {
-                                foreach (ObjectId attId in blkRef.AttributeCollection)
-                                {
-                                    AttributeReference attRef = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
-                                    if (attRef != null)
-                                    {
-                                        bool ok = RestoreAttributeTextToPreMirror(blkRef, attRef, btr, tr, db);
-                                        if (ok) attrFixed++;
-                                    }
-                                }
-                            }
-
-                            // 2. 检查普通块定义内部文字 (支持非属性块的镜像反字)
-                            bool btrFixed = FixBlockDefinitionTextInternal(blkRef, tr, db, bt);
-                            if (btrFixed)
-                            {
-                                blockDefFixed++;
-                            }
-                        }
-                        else
-                        {
-                            // 3. 散放普通文字：原地消除镜像
-                            DBText txt = obj as DBText;
-                            if (txt != null)
-                            {
-                                if (txt.IsMirroredInX ^ txt.IsMirroredInY)
-                                {
-                                    txt.UpgradeOpen();
-                                    txt.IsMirroredInX = !txt.IsMirroredInX;
-                                    txt.AdjustAlignment(db);
-                                    plainFixed++;
-                                }
-                                else
-                                {
-                                    normalSkipped++;
-                                }
-                            }
-                        }
-                    }
-
+                    summary = XY_Toolbox.BlockTextUprightEngine.CorrectAllTextAndBlocks(doc, tr, selectedIds, false);
                     tr.Commit();
                 }
             }
 
-            int totalFixed = attrFixed + blockDefFixed + plainFixed;
-            ed.WriteMessage(string.Format(
-                "\n=======================================================\n" +
-                "[XY工具箱] 翻正处理完毕 (FZW)！\n" +
-                "  • 扫描图元: {0} 个\n" +
-                "  • 成功翻正/复位: {1} 处 (属性文字: {2}, 块内普通文字: {3}, 独立文字: {4})\n" +
-                "=======================================================\n",
-                totalScanned, totalFixed, attrFixed, blockDefFixed, plainFixed));
+            if (summary != null)
+            {
+                ed.WriteMessage(string.Format(
+                    "\n=======================================================\n" +
+                    "[XY工具箱] 翻正反字 / 块内转正处理完毕 (XFZ)！\n" +
+                    "  • 扫描图元: {0} 个\n" +
+                    "  • 成功转正/翻正: {1} 处 (属性: {2}, 块内文字: {3}, 散落文字: {4}, 引线: {5})\n" +
+                    "=======================================================\n",
+                    summary.ScannedCount, summary.TotalFixed,
+                    summary.AttrFixed, summary.BlockTextFixed, summary.LooseFixed, summary.MLeaderFixed));
+            }
+        }
+
+        /// <summary>
+        /// 供后台实时自动守卫调用的静默镜像反字与转正纠偏方法
+        /// </summary>
+        public static void CorrectMirroredObjectIds(Document doc, IEnumerable<ObjectId> ids)
+        {
+            if (doc == null || ids == null) return;
+            Database db = doc.Database;
+            try
+            {
+                using (doc.LockDocument())
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    XY_Toolbox.BlockTextUprightEngine.CorrectAllTextAndBlocks(doc, tr, ids, false);
+                    tr.Commit();
+                }
+            }
+            catch { }
+        }
+
+        private static void FlipTextInPlacePreservingCenter(DBText txt, Database db)
+        {
+            if (txt == null) return;
+            bool hasOldCenter = false;
+            Point3d oldCenter = Point3d.Origin;
+            try
+            {
+                Extents3d oldExt = txt.GeometricExtents;
+                oldCenter = new Point3d(
+                    (oldExt.MinPoint.X + oldExt.MaxPoint.X) * 0.5,
+                    (oldExt.MinPoint.Y + oldExt.MaxPoint.Y) * 0.5,
+                    (oldExt.MinPoint.Z + oldExt.MaxPoint.Z) * 0.5);
+                hasOldCenter = true;
+            }
+            catch { }
+
+            txt.UpgradeOpen();
+            txt.IsMirroredInX = false;
+            txt.IsMirroredInY = false;
+            try { txt.AdjustAlignment(db); } catch { }
+
+            if (hasOldCenter)
+            {
+                try
+                {
+                    Extents3d newExt = txt.GeometricExtents;
+                    Point3d newCenter = new Point3d(
+                        (newExt.MinPoint.X + newExt.MaxPoint.X) * 0.5,
+                        (newExt.MinPoint.Y + newExt.MaxPoint.Y) * 0.5,
+                        (newExt.MinPoint.Z + newExt.MaxPoint.Z) * 0.5);
+                    Vector3d delta = oldCenter - newCenter;
+                    if (delta.Length > 1e-4)
+                    {
+                        txt.TransformBy(Matrix3d.Displacement(delta));
+                    }
+                }
+                catch { }
+            }
         }
 
         private static bool RestoreAttributeTextToPreMirror(BlockReference blkRef, AttributeReference attRef, BlockTableRecord btr, Transaction tr, Database db)
         {
-            AttributeDefinition attDef = null;
-            if (btr != null)
+            if (attRef == null) return false;
+
+            // AttributeReference 在 WCS 下独立存储坐标与镜像标志，
+            // 仅当自身存在视觉镜像反字（IsMirroredInX ^ IsMirroredInY）时原地翻正并保持包围盒中心不变，
+            // 避免按正缩放重算位置导致文字飞出镜像后的框外。
+            if (!(attRef.IsMirroredInX ^ attRef.IsMirroredInY))
             {
-                foreach (ObjectId id in btr)
-                {
-                    if (id.ObjectClass.DxfName.Equals("ATTDEF", StringComparison.OrdinalIgnoreCase))
-                    {
-                        AttributeDefinition def = tr.GetObject(id, OpenMode.ForRead) as AttributeDefinition;
-                        if (def != null && string.Equals(def.Tag, attRef.Tag, StringComparison.OrdinalIgnoreCase))
-                        {
-                            attDef = def;
-                            break;
-                        }
-                    }
-                }
+                return false;
             }
 
-            Matrix3d tf = blkRef.BlockTransform;
-            CoordinateSystem3d cs = tf.CoordinateSystem3d;
-            double det = cs.Xaxis.CrossProduct(cs.Yaxis).DotProduct(cs.Zaxis);
-            bool isBlockMirrored = (blkRef.ScaleFactors.X * blkRef.ScaleFactors.Y < -1e-6) || (det < -1e-6);
-
-            attRef.UpgradeOpen();
-
-            if (attDef != null)
-            {
-                // 计算当前图块正向基准方向向量与绝对缩放
-                double scaleX = Math.Abs(blkRef.ScaleFactors.X);
-                if (scaleX < 1e-6) scaleX = 1.0;
-                double scaleY = Math.Abs(blkRef.ScaleFactors.Y);
-                if (scaleY < 1e-6) scaleY = 1.0;
-
-                double rot = blkRef.Rotation;
-                Vector3d ux = new Vector3d(Math.Cos(rot), Math.Sin(rot), 0);
-                Vector3d uy = new Vector3d(-Math.Sin(rot), Math.Cos(rot), 0);
-
-                // 根据原始母块定义中 attDef 的相对设计坐标，计算当前图块标准理想位置
-                Vector3d relPos = attDef.Position - btr.Origin;
-                Point3d targetPos = blkRef.Position + (relPos.X * scaleX * ux) + (relPos.Y * scaleY * uy);
-
-                Point3d targetAlign = targetPos;
-                if (attDef.Justify != AttachmentPoint.BaseLeft)
-                {
-                    try
-                    {
-                        Vector3d relAlign = attDef.AlignmentPoint - btr.Origin;
-                        targetAlign = blkRef.Position + (relAlign.X * scaleX * ux) + (relAlign.Y * scaleY * uy);
-                    }
-                    catch { }
-                }
-
-                double targetRotation = rot + attDef.Rotation;
-
-                // 核心手性平衡 (支持无限次再次镜像)：
-                // 若图块当前为奇数次镜像 (det < 0)，文字自身必须设为 IsMirroredInX = true (负负得正，呈现正字)；
-                // 若图块当前为偶数次镜像 (det > 0)，文字自身设为 IsMirroredInX = false (正正得正，呈现正字)！
-                attRef.IsMirroredInX = isBlockMirrored;
-                attRef.IsMirroredInY = false;
-                attRef.Position = targetPos;
-                if (attRef.Justify != AttachmentPoint.BaseLeft)
-                {
-                    try
-                    {
-                        attRef.AlignmentPoint = targetAlign;
-                        attRef.AdjustAlignment(db);
-                    }
-                    catch { }
-                }
-                attRef.Rotation = targetRotation;
-                return true;
-            }
-            else
-            {
-                // 无对应 ATTDEF 模板时，根据图块手性做翻转
-                attRef.IsMirroredInX = isBlockMirrored ? !attRef.IsMirroredInX : false;
-                attRef.AdjustAlignment(db);
-                return true;
-            }
+            FlipTextInPlacePreservingCenter(attRef, db);
+            return true;
         }
 
         private static bool FixBlockDefinitionTextInternal(BlockReference blkRef, Transaction tr, Database db, BlockTable bt)
@@ -3173,6 +3119,28 @@ namespace XY_Deepening_Toolbox
             {
                 doc.SendStringToExecute("(c:KSC) ", true, false, false);
             }
+        }
+
+        // ========================================================
+        // 核心功能: 图块属性文字分组转正 (XKZZ / XKZ) 与悬浮面板 (XZZ)
+        // ========================================================
+        [CommandMethod("XKZZ", CommandFlags.UsePickSet)]
+        [CommandMethod("XKZ", CommandFlags.UsePickSet)]
+        public static void BlockAttrUprightCommand()
+        {
+            EnsureLspLoaded();
+            Document doc = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (doc != null)
+            {
+                doc.SendStringToExecute("(c:XKZZ) ", true, false, false);
+            }
+        }
+
+        [CommandMethod("XZZ")]
+        public static void ShowBlockTextUprightPanelCommand()
+        {
+            EnsureLspLoaded();
+            BlockTextUprightPanel.ShowPanel();
         }
 
         // ========================================================
@@ -5671,8 +5639,11 @@ namespace XY_Deepening_Toolbox
                 "块内改色与线型 (KYS / XKS / KYX)\n免炸开穿透单点或拉框修改块内线条颜色、线型与线型比例：支持联动同名块/独占克隆当前块(M)、吸管格式刷(S)、保护文字标注及步进撤销(U)", 
                 () => SendCadCommand("_.KYS "));
             AddItemRowToSection(sec2, "🔤", "翻正反字", ResolveHotkey(hk, "CMD_FIX_TEXT", "FZW"), 
-                "翻正反字 (FZW / XFZ)\n智能穿透图块，大面积框选秒级原位翻正被镜像的反字，几何中心严格锁死，绝不位移 (支持属性字/块内普通字)", 
+                "翻正反字 / 块内转正 (FZW / XFZ)\n一键原位修正镜像与旋转倒置文字，几何中心严格锁死保持相对位置不变 (兼容块属性/块内普通字/散落字/引线/嵌套块，可在 XZZ 面板按类型过滤)", 
                 () => SendCadCommand("_.FZW "));
+            AddItemRowToSection(sec2, "🧭", "块字转正", ResolveHotkey(hk, "CMD_UPRIGHT_PANEL", "XZZ"), 
+                "图块与文字转正纠偏悬浮面板 (XZZ | 命令行直达: XKZZ / XKZ)\n集成了【翻正反字(XFZ)】【成组协同转正】【单字原地转正】【仅防倒置】【整块标签回正】，支持自定义目标角度与旋转/镜像实时自动修正", 
+                () => SendCadCommand("_.XZZ "));
             AddItemRowToSection(sec2, "✏️", "原位编块", ResolveHotkey(hk, "CMD_BLOCK_STRETCH", "XKB"), 
                 "原位编块 (XKB / XLS)\n免在位编辑/免炸开，直接外部框选块内线条静默S拉伸或M平移，像没成块一样无感修改", 
                 () => SendCadCommand("_.XSTRETCH "));

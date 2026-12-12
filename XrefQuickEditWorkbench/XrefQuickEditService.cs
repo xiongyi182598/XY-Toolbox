@@ -1270,5 +1270,292 @@ namespace XY_Toolbox.XrefQuickEditWorkbench
             relativePath = string.Join("\\", relSegments.ToArray());
             return true;
         }
+
+        private class XrefInstanceScanTarget
+        {
+            public ObjectId XrefBtrId;
+            public string XrefName;
+            public string XrefFilePath;
+            public Matrix3d BlockTransform;
+        }
+
+        /// <summary>
+        /// 框选删除外部参照底图内的二级普通块（自动支持左→右窗选包容、右→左交叉碰撞，免疫墙线与文字，支持撤回）
+        /// </summary>
+        public static bool DeleteNestedBlocksInBoxFromXref(Document doc, out string message)
+        {
+            message = string.Empty;
+            if (doc == null) return false;
+
+            Database hostDb = doc.Database;
+            Editor ed = doc.Editor;
+
+            if (XrefProxyEditEngine.HasActiveProxySession(hostDb))
+            {
+                message = "当前有正在解开编辑的外部参照，请先直接用 CAD 删除或点击「保存还原」后再使用框删二级块。";
+                return false;
+            }
+
+            PromptPointOptions ppo1 = new PromptPointOptions("\n[框删底图二级块] 请指定框选第一角点: ");
+            PromptPointResult ppr1 = ed.GetPoint(ppo1);
+            if (ppr1.Status != PromptStatus.OK)
+            {
+                message = "已取消操作。";
+                return false;
+            }
+
+            PromptCornerOptions pco = new PromptCornerOptions("\n[框删底图二级块] 请指定对角点 (左→右窗选包容 / 右→左交叉碰撞): ", ppr1.Value);
+            PromptPointResult ppr2 = ed.GetCorner(pco);
+            if (ppr2.Status != PromptStatus.OK)
+            {
+                message = "已取消操作。";
+                return false;
+            }
+
+            bool isWindow = (ppr2.Value.X >= ppr1.Value.X);
+            Matrix3d ucs = ed.CurrentUserCoordinateSystem;
+            Point3d wp1 = ppr1.Value.TransformBy(ucs);
+            Point3d wp2 = ppr2.Value.TransformBy(ucs);
+
+            double boxMinX = Math.Min(wp1.X, wp2.X);
+            double boxMaxX = Math.Max(wp1.X, wp2.X);
+            double boxMinY = Math.Min(wp1.Y, wp2.Y);
+            double boxMaxY = Math.Max(wp1.Y, wp2.Y);
+
+            List<XrefInstanceScanTarget> candidateXrefs = new List<XrefInstanceScanTarget>();
+            using (Transaction trHost = hostDb.TransactionManager.StartTransaction())
+            {
+                BlockTableRecord curSpace = (BlockTableRecord)trHost.GetObject(hostDb.CurrentSpaceId, OpenMode.ForRead);
+                foreach (ObjectId eid in curSpace)
+                {
+                    BlockReference br = trHost.GetObject(eid, OpenMode.ForRead) as BlockReference;
+                    if (br == null || br.IsErased) continue;
+
+                    BlockTableRecord btr = trHost.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                    if (btr == null || !btr.IsFromExternalReference || !btr.IsResolved) continue;
+
+                    // 粗筛外部参照整体包围盒是否与选框相交
+                    try
+                    {
+                        Extents3d ext = br.GeometricExtents;
+                        if (ext.MaxPoint.X < boxMinX || ext.MinPoint.X > boxMaxX ||
+                            ext.MaxPoint.Y < boxMinY || ext.MinPoint.Y > boxMaxY)
+                        {
+                            continue;
+                        }
+                    }
+                    catch { }
+
+                    Database xdb = btr.GetXrefDatabase(false);
+                    string xPath = (xdb != null && !string.IsNullOrEmpty(xdb.Filename)) ? xdb.Filename : btr.PathName;
+                    if (string.IsNullOrEmpty(xPath)) continue;
+                    if (!Path.IsPathRooted(xPath) && !string.IsNullOrEmpty(hostDb.Filename) && Path.IsPathRooted(hostDb.Filename))
+                    {
+                        try { xPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(hostDb.Filename), xPath)); } catch { }
+                    }
+                    if (!File.Exists(xPath)) continue;
+
+                    candidateXrefs.Add(new XrefInstanceScanTarget
+                    {
+                        XrefBtrId = br.BlockTableRecord,
+                        XrefName = btr.Name,
+                        XrefFilePath = xPath,
+                        BlockTransform = br.BlockTransform
+                    });
+                }
+                trHost.Commit();
+            }
+
+            if (candidateXrefs.Count == 0)
+            {
+                message = "框选范围内未检测到已加载的外部参照。";
+                return false;
+            }
+
+            // 按源 DWG 路径分组（支持同一底图被多个参照实例引用）
+            Dictionary<string, List<XrefInstanceScanTarget>> byPath = new Dictionary<string, List<XrefInstanceScanTarget>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < candidateXrefs.Count; i++)
+            {
+                XrefInstanceScanTarget item = candidateXrefs[i];
+                if (!byPath.ContainsKey(item.XrefFilePath))
+                {
+                    byPath[item.XrefFilePath] = new List<XrefInstanceScanTarget>();
+                }
+                byPath[item.XrefFilePath].Add(item);
+            }
+
+            int totalDeleted = 0;
+            ObjectIdCollection reloadBtrIds = new ObjectIdCollection();
+            List<string> detailList = new List<string>();
+
+            using (DocumentLock dl = doc.LockDocument())
+            {
+                foreach (KeyValuePair<string, List<XrefInstanceScanTarget>> kv in byPath)
+                {
+                    string filePath = kv.Key;
+                    List<XrefInstanceScanTarget> instances = kv.Value;
+                    XrefInstanceScanTarget firstMeta = instances[0];
+
+                    List<ObjectId> hitIds = new List<ObjectId>();
+                    HashSet<ObjectId> hitSet = new HashSet<ObjectId>();
+
+                    using (Database xrefDb = new Database(false, true))
+                    {
+                        xrefDb.ReadDwgFile(filePath, FileShare.ReadWrite, true, "");
+                        xrefDb.CloseInput(true);
+
+                        using (Transaction trX = xrefDb.TransactionManager.StartTransaction())
+                        {
+                            BlockTable xbt = (BlockTable)trX.GetObject(xrefDb.BlockTableId, OpenMode.ForRead);
+                            BlockTableRecord xMs = (BlockTableRecord)trX.GetObject(xbt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+                            foreach (ObjectId subId in xMs)
+                            {
+                                BlockReference subBr = trX.GetObject(subId, OpenMode.ForRead) as BlockReference;
+                                if (subBr == null || subBr.IsErased) continue;
+
+                                BlockTableRecord subBtr = trX.GetObject(subBr.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+                                if (subBtr == null || subBtr.IsFromExternalReference) continue;
+
+                                // 跳过源图中关闭或冻结图层的二级块
+                                try
+                                {
+                                    LayerTableRecord subLtr = trX.GetObject(subBr.LayerId, OpenMode.ForRead) as LayerTableRecord;
+                                    if (subLtr != null && (subLtr.IsOff || subLtr.IsFrozen)) continue;
+                                }
+                                catch { }
+
+                                Extents3d localExt;
+                                try { localExt = subBr.GeometricExtents; }
+                                catch { continue; }
+
+                                bool hit = false;
+                                for (int k = 0; k < instances.Count; k++)
+                                {
+                                    Matrix3d mat = instances[k].BlockTransform;
+                                    Point3d[] corners = new Point3d[]
+                                    {
+                                        new Point3d(localExt.MinPoint.X, localExt.MinPoint.Y, localExt.MinPoint.Z).TransformBy(mat),
+                                        new Point3d(localExt.MaxPoint.X, localExt.MinPoint.Y, localExt.MinPoint.Z).TransformBy(mat),
+                                        new Point3d(localExt.MaxPoint.X, localExt.MaxPoint.Y, localExt.MinPoint.Z).TransformBy(mat),
+                                        new Point3d(localExt.MinPoint.X, localExt.MaxPoint.Y, localExt.MinPoint.Z).TransformBy(mat)
+                                    };
+
+                                    double wMinX = double.MaxValue, wMaxX = double.MinValue;
+                                    double wMinY = double.MaxValue, wMaxY = double.MinValue;
+                                    for (int c = 0; c < corners.Length; c++)
+                                    {
+                                        if (corners[c].X < wMinX) wMinX = corners[c].X;
+                                        if (corners[c].X > wMaxX) wMaxX = corners[c].X;
+                                        if (corners[c].Y < wMinY) wMinY = corners[c].Y;
+                                        if (corners[c].Y > wMaxY) wMaxY = corners[c].Y;
+                                    }
+
+                                    if (isWindow)
+                                    {
+                                        if (wMinX >= boxMinX && wMaxX <= boxMaxX && wMinY >= boxMinY && wMaxY <= boxMaxY)
+                                        {
+                                            hit = true;
+                                            break;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        if (wMaxX >= boxMinX && wMinX <= boxMaxX && wMaxY >= boxMinY && wMinY <= boxMaxY)
+                                        {
+                                            hit = true;
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                if (hit && hitSet.Add(subId))
+                                {
+                                    hitIds.Add(subId);
+                                }
+                            }
+                            trX.Commit();
+                        }
+
+                        if (hitIds.Count == 0) continue;
+
+                        string lockReason;
+                        if (!CheckXrefWriteLock(filePath, out lockReason))
+                        {
+                            message = lockReason;
+                            return false;
+                        }
+
+                        BackupXrefFile(firstMeta.XrefName, filePath, firstMeta.XrefBtrId, string.Format("框删 {0} 个二级块", hitIds.Count));
+
+                        int fileDeleted = 0;
+                        using (Transaction trDel = xrefDb.TransactionManager.StartTransaction())
+                        {
+                            List<ObjectId> unlockedLayers = new List<ObjectId>();
+                            for (int i = 0; i < hitIds.Count; i++)
+                            {
+                                Entity delEnt = trDel.GetObject(hitIds[i], OpenMode.ForRead) as Entity;
+                                if (delEnt == null || delEnt.IsErased) continue;
+                                try
+                                {
+                                    LayerTableRecord ltr = trDel.GetObject(delEnt.LayerId, OpenMode.ForRead) as LayerTableRecord;
+                                    if (ltr != null && ltr.IsLocked)
+                                    {
+                                        ltr.UpgradeOpen();
+                                        ltr.IsLocked = false;
+                                        unlockedLayers.Add(ltr.ObjectId);
+                                    }
+                                }
+                                catch { }
+
+                                delEnt.UpgradeOpen();
+                                delEnt.Erase();
+                                fileDeleted++;
+                            }
+
+                            for (int i = 0; i < unlockedLayers.Count; i++)
+                            {
+                                try
+                                {
+                                    LayerTableRecord ltr = trDel.GetObject(unlockedLayers[i], OpenMode.ForWrite) as LayerTableRecord;
+                                    if (ltr != null) ltr.IsLocked = true;
+                                }
+                                catch { }
+                            }
+                            trDel.Commit();
+                        }
+
+                        if (fileDeleted > 0)
+                        {
+                            xrefDb.SaveAs(filePath, DwgVersion.Current);
+                            totalDeleted += fileDeleted;
+                            detailList.Add(string.Format("【{0}】{1} 个", firstMeta.XrefName, fileDeleted));
+                            if (!reloadBtrIds.Contains(firstMeta.XrefBtrId))
+                            {
+                                reloadBtrIds.Add(firstMeta.XrefBtrId);
+                            }
+                        }
+                    }
+                }
+
+                if (reloadBtrIds.Count > 0)
+                {
+                    EnsureVisRetain();
+                    hostDb.ReloadXrefs(reloadBtrIds);
+                }
+            }
+
+            if (totalDeleted == 0)
+            {
+                message = string.Format("框选范围内未找到符合条件的底图二级块（模式：{0}）。", isWindow ? "窗选包容" : "交叉碰撞");
+                return false;
+            }
+
+            ForceRefreshXrefDisplay(doc, true);
+            message = string.Format("已从底图框选删除 {0} 个二级块（{1}，模式：{2}）！\n如需恢复可点击「撤回上次(XCH)」。",
+                totalDeleted, string.Join("、", detailList.ToArray()), isWindow ? "窗选" : "交叉选");
+            ed.WriteMessage("\n★ [XY工具箱] " + message.Replace("\n", " "));
+            return true;
+        }
     }
 }

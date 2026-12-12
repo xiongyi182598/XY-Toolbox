@@ -12,7 +12,7 @@
 (if (getvar "SECURELOAD") (setvar "SECURELOAD" 0))
 (if (getvar "ACADLSPASDOC") (setvar "ACADLSPASDOC" 1))
 
-;; ??????λ????????? (??????????�??????????????)
+;; ??????λ????????? (??????????�??????????????)
 (defun xy:get-toolbox-dir ( / p )
   (cond
     ((setq p (findfile "autoload.lsp"))
@@ -70,7 +70,7 @@
            )
          )
 
-         ;; B. ????? pending_update ?е???�???????????????
+         ;; B. ????? pending_update ?е???�???????????????
          (setq pend-dir (strcat dir "/pending_update"))
          (if (vl-file-directory-p pend-dir)
            (progn
@@ -100,8 +100,8 @@
    )
 )
 
-;; ?????????????�?????? (Version-Ranked Dynamic Loader)??
-;; ??????а�???? DLL (?? XY_Toolbox_105.dll)????????????λ???�???? (?? 105)
+;; ?????????????�?????? (Version-Ranked Dynamic Loader)??
+;; ??????а�???? DLL (?? XY_Toolbox_105.dll)????????????λ???�???? (?? 105)
 (defun xy:extract-dll-ver (fname / len base num-str i ch in-num)
   (setq base (vl-filename-base fname))
   (setq len (strlen base))
@@ -123,11 +123,11 @@
 )
 
 (defun xy:load-latest-dll ( / dir all-files best-dll best-ver f v target-path )
-  ;; 先扫描目录，计算�?best-ver，再决定是否需�?netload
+  ;; 先扫描目录，计算�?best-ver，再决定是否需�?netload
   (setq dir (xy:get-toolbox-dir))
   (if (and dir (/= dir ""))
     (progn
-      ;; 1. 扫描所�?DLL，选出版本号最大的
+      ;; 1. 扫描所�?DLL，选出版本号最大的
       (setq all-files (vl-directory-files dir "XY_Toolbox*.dll" 1))
       (setq best-dll nil best-ver -1)
       (foreach f all-files
@@ -143,7 +143,7 @@
       (if (not best-dll) (setq best-dll "XY_Toolbox.dll"))
       (setq target-path (strcat dir "/" best-dll))
 
-      ;; 2. 仅在未加�?�?发现更新版本时才执行 netload
+      ;; 2. 仅在未加�?�?发现更新版本时才执行 netload
       (if (or (not *XY-TOOLBOX-LOADED*)
               (not *CURRENT-LOADED-VER*)
               (> best-ver *CURRENT-LOADED-VER*))
@@ -160,7 +160,7 @@
             )
           )
 
-          ;; 3. 执行 netload 加载最�?DLL
+          ;; 3. 执行 netload 加载最�?DLL
           (if (findfile target-path)
             (progn
               (setq target-path (vl-string-translate "\\" "/" target-path))
@@ -169,9 +169,9 @@
               )
               (setq *XY-TOOLBOX-LOADED* t)
               (setq *CURRENT-LOADED-VER* best-ver)
-              (princ (strcat "\n[XY工具箱] 已成功热重载最新核�? " best-dll "\n"))
+              (princ (strcat "\n[XY工具箱] 已成功热重载最新核�? " best-dll "\n"))
 
-              ;; 4. 清理旧版本历�?DLL
+              ;; 4. 清理旧版本历�?DLL
               (foreach f all-files
                 (if (and (/= f best-dll) (/= f "XY_Toolbox.dll"))
                   (vl-catch-all-apply 'vl-file-delete (list (strcat dir "/" f)))
@@ -202,6 +202,41 @@
      )
    )
 )
+
+;; --- XY_Toolbox DynamicIsland Loader ---
+(defun xy:load-dynamic-island-dll ( / dir idll udll dflag target-dll )
+  (setq dir (xy:get-toolbox-dir))
+  (if (and dir (/= dir ""))
+    (progn
+      (setq idll (strcat dir "/DynamicIsland/CadDynamicIsland.dll"))
+      (setq udll (strcat dir "/DynamicIsland/CadDynamicIsland.dll.upd"))
+      (setq dflag (strcat dir "/DynamicIsland/autoload_disabled.flag"))
+      (if (findfile udll)
+        (progn
+          (if (findfile idll) (vl-file-delete idll))
+          (if (vl-file-copy udll idll)
+            (vl-file-delete udll)
+          )
+        )
+      )
+      (if (and (not *XY-DYNAMIC-ISLAND-LOADED*) (not (findfile dflag)))
+        (progn
+          (setq target-dll (cond ((findfile udll) udll) (t idll)))
+          (if (findfile target-dll)
+            (progn
+              (if (not (vl-cmdf "_.netload" (vl-string-translate "\\" "/" target-dll)))
+                (vl-catch-all-apply 'vl-cmdf (list "netload" (vl-string-translate "\\" "/" target-dll)))
+              )
+              (setq *XY-DYNAMIC-ISLAND-LOADED* T)
+            )
+          )
+        )
+      )
+    )
+  )
+)
+(vl-catch-all-apply 'xy:load-dynamic-island-dll)
+
 ;; --- XY_Toolbox ProjectSync Loader ---
 (defun xy:load-projectsync-dll ( / dir pdll ndll udll target-dll )
   (setq dir (xy:get-toolbox-dir))
@@ -303,6 +338,20 @@
 (defun c:KSC () (if c:XY_BLOCK_ERASE (c:XY_BLOCK_ERASE) (princ "\n[??] ??????? xy_block_erase.lsp")))
 (defun c:XSC () (c:KSC))
 (defun c:BDE () (c:KSC))
+(vl-catch-all-apply
+  '(lambda ( / dir f )
+     (setq dir (xy:get-toolbox-dir))
+     (if (and dir (/= dir ""))
+       (progn
+         (setq f (strcat dir "/xy_block_attr_upright.lsp"))
+         (if (findfile f) (load f))
+       )
+     )
+     (if (findfile "xy_block_attr_upright.lsp") (load (findfile "xy_block_attr_upright.lsp")))
+   )
+)
+(defun c:XKZZ () (if c:XY_BLOCK_ATTR_UPRIGHT (c:XY_BLOCK_ATTR_UPRIGHT) (princ "\n[XY] xy_block_attr_upright.lsp not loaded.")))
+(defun c:XKZ () (c:XKZZ))
 
 
 
@@ -679,7 +728,7 @@
 
   (if doc (setq blks (vla-get-blocks doc)))
 
-  ;; ????????�???????????????????????
+  ;; ????????�???????????????????????
   (if (null (tblsearch "LAYER" tar))
     (vl-catch-all-apply
       '(lambda ( / src-data src-ent)
@@ -931,7 +980,7 @@
 (defun c:xhb () (c:fast_merge))
 
 (defun c:fast_merge_quick ()
-  ;; ??????? .NET ?????�????? (0.005???????У??????)
+  ;; ??????? .NET ?????�????? (0.005???????У??????)
   (xy:load-latest-dll)
   (if (not (vl-catch-all-error-p (vl-catch-all-apply 'vl-cmdf (list "_.FASTMERGE"))))
     (princ)
@@ -975,7 +1024,7 @@
 
   (if doc (setq blks (vla-get-blocks doc)))
 
-  ;; ????????�???????????????????????
+  ;; ????????�???????????????????????
   (if (null (tblsearch "LAYER" tar))
     (vl-catch-all-apply
       '(lambda ( / src-data src-ent)
@@ -1788,7 +1837,7 @@
 (princ)
 
 
-;; 定义快捷键表加载函数 (将在文件末尾所有默认别名定义完成后再统一调用，防止被默认值覆�?
+;; 定义快捷键表加载函数 (将在文件末尾所有默认别名定义完成后再统一调用，防止被默认值覆�?
 (defun xy:load-shortcuts-lsp ( / dir sc )
   (setq dir (xy:get-toolbox-dir))
   (if (and dir (/= dir ""))
@@ -1808,7 +1857,7 @@
 (princ)
 
 ;; ========================================================
-;; ???????? (??????�????????????? RELOAD ?????????)
+;; ???????? (??????�????????????? RELOAD ?????????)
 ;; ========================================================
 ;; ???????????? (VPR)
 (defun c:VPR ( / doc lt ltr )
@@ -1847,7 +1896,7 @@
 
 
 ;; ========================================================
-;; XY???? - X??????????????????? (?�???)
+;; XY???? - X??????????????????? (?�???)
 ;; ========================================================
 (defun c:XGJ ()
   (if (not *XY-TOOLBOX-LOADED*) (xy:load-latest-dll))
@@ -1908,7 +1957,15 @@
       (defun c:KSC () (if c:XY_BLOCK_ERASE (c:XY_BLOCK_ERASE) (princ "\n[???] ????????????????...")))
       (defun c:XSC () (c:KSC))
       (defun c:BDE () (c:KSC))
-      ;; 重置版本号，强制触发 netload 加载最�?DLL
+      (if (and dir (/= dir ""))
+        (progn
+          (setq upright_f (strcat dir "/xy_block_attr_upright.lsp"))
+          (if (findfile upright_f) (load upright_f))
+        )
+      )
+      (defun c:XKZZ () (if c:XY_BLOCK_ATTR_UPRIGHT (c:XY_BLOCK_ATTR_UPRIGHT) (princ "\n[XY] xy_block_attr_upright.lsp not loaded.")))
+      (defun c:XKZ () (c:XKZZ))
+      ;; 重置版本号，强制触发 netload 加载最�?DLL
       (setq *CURRENT-LOADED-VER* 0)
       (setq *XY-TOOLBOX-LOADED* nil)
       (vl-catch-all-apply 'xy:load-latest-dll)
@@ -1925,7 +1982,7 @@
       (princ "  - SK  / SKYS : ????????????????? (?????/???/??????)\n")
       (princ "  - FZW / XFZ  : ??????????λ??????? (???????????????)\n")
       (princ "  - XKB / XLS  : ?λ????λ?????????????????\n")
-      (princ "  - XHB / XJH  : ?�??????????????????\n")
+      (princ "  - XHB / XJH  : ?�??????????????????\n")
       (princ "  - KSC / XSC  : ????????????????? (???M??????/???)\n")
       (princ "  - XGX / UPDATE: ????????????????\n")
       (princ "  - XGJ / XYGJ : ??????????\n")
@@ -1959,7 +2016,7 @@
 (defun c:UPDATE () (c:XGX))
 (defun c:update () (c:XGX))
 
-;; --- 智能文字选择与批量过�?(XTX / XSW / XTXD / XTXH / XTXC) ---
+;; --- 智能文字选择与批量过�?(XTX / XSW / XTXD / XTXH / XTXC) ---
 (defun c:XTX () (vl-cmdf "_.XTX") (princ))
 (defun c:xtx () (c:XTX))
 (defun c:XSW () (vl-cmdf "_.XSW") (princ))
@@ -1971,7 +2028,7 @@
 (defun c:XTXC () (vl-cmdf "_.XTXC") (princ))
 (defun c:xtxc () (c:XTXC))
 
-;; --- 智能图纸缺失字体诊断与极速修�?(XZT / FONTFIX) ---
+;; --- 智能图纸缺失字体诊断与极速修�?(XZT / FONTFIX) ---
 (defun c:XZT ()
   (setvar "USERS1" "XZT")
   (vl-cmdf "_.XY_ATTMOD")
@@ -2095,6 +2152,25 @@
 (defun c:hzt () (c:XGZ))
 (defun c:XY_CHANGEFONT () (vl-cmdf "_.XGZ") (princ))
 (defun c:xy_changefont () (c:XGZ))
+
+
+;; --- XREF Quick Edit (XGW / XZK / XTB / XFQ / XTR / XWS / XCH) ---
+(defun c:XGW () (vl-cmdf "_.XY_XREFEDIT") (princ))
+(defun c:xgw () (c:XGW))
+(defun c:XZK () (vl-cmdf "_.XZK") (princ))
+(defun c:xzk () (c:XZK))
+(defun c:XTB () (vl-cmdf "_.XTB") (princ))
+(defun c:xtb () (c:XTB))
+(defun c:XFQ () (vl-cmdf "_.XFQ") (princ))
+(defun c:xfq () (c:XFQ))
+(defun c:XTR () (vl-cmdf "_.XTR") (princ))
+(defun c:xtr () (c:XTR))
+(defun c:XWS () (vl-cmdf "_.XWS") (princ))
+(defun c:xws () (c:XWS))
+(defun c:XCH () (vl-cmdf "_.XCH") (princ))
+(defun c:xch () (c:XCH))
+(defun c:XWB () (vl-cmdf "_.XWB") (princ))
+(defun c:xwb () (c:XWB))
 
 ;; --- Smart Flip Workflow Engine (XYFT / XYWF / XY_WORKFLOW) ---
 (defun c:XYFT () (vl-cmdf "_.XYFT") (princ))
