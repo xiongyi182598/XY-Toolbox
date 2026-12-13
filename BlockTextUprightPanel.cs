@@ -219,7 +219,8 @@ namespace XY_Toolbox
         private static void OnObjectModified(object sender, ObjectEventArgs e)
         {
             if (!_isWatching || _isFixing || !BlockTextUprightConfig.AutoGuard) return;
-            if (e.DBObject is BlockReference || e.DBObject is DBText || e.DBObject is MText || e.DBObject is MLeader)
+            if (e.DBObject is BlockReference ||
+                (!(e.DBObject is AttributeReference) && (e.DBObject is DBText || e.DBObject is MText || e.DBObject is MLeader)))
             {
                 _modifiedBlocks.Add(e.DBObject.ObjectId);
             }
@@ -294,7 +295,7 @@ namespace XY_Toolbox
                                 attrHandles.Add(br.Handle.ToString());
                             }
                         }
-                        else if (obj is DBText || obj is MText || obj is MLeader)
+                        else if (!(obj is AttributeReference) && (obj is DBText || obj is MText || obj is MLeader))
                         {
                             mirrorFallbackIds.Add(id);
                             extraIds.Add(id);
@@ -400,7 +401,7 @@ namespace XY_Toolbox
         private void InitializeUI()
         {
             this.Text = "XY · 图块文字纠偏 (XZZ)";
-            this.Size = new Size(310, 515);
+            this.Size = new Size(310, 528);
             this.FormBorderStyle = FormBorderStyle.FixedToolWindow;
             this.StartPosition = FormStartPosition.Manual;
             this.TopMost = true;
@@ -995,7 +996,8 @@ namespace XY_Toolbox
                         Vector3d xVec = Vector3d.XAxis.TransformBy(blkMat);
                         double blkRot = Math.Atan2(xVec.Y, xVec.X);
                         double localTargetRad = NormalizeAngle(targetRad - blkRot);
-                        int cnt = ProcessTextItemList(tr, blkTexts, mode, localTargetRad, Matrix3d.Identity);
+                        bool preserveMirrorFlags = IsMatrixMirrored(blkMat);
+                        int cnt = ProcessTextItemList(tr, blkTexts, mode, localTargetRad, Matrix3d.Identity, preserveMirrorFlags);
                         if (cnt > 0)
                         {
                             br.UpgradeOpen();
@@ -1124,7 +1126,7 @@ namespace XY_Toolbox
             }
         }
 
-        private static int ProcessTextItemList(Transaction tr, List<TextItem> items, int mode, double targetRad, Matrix3d wcsHint)
+        private static int ProcessTextItemList(Transaction tr, List<TextItem> items, int mode, double targetRad, Matrix3d wcsHint, bool preserveMirrorFlags = false)
         {
             int fixedCount = 0;
             if (items == null || items.Count == 0) return 0;
@@ -1134,7 +1136,7 @@ namespace XY_Toolbox
                 for (int i = 0; i < items.Count; i++)
                 {
                     List<TextItem> single = new List<TextItem> { items[i] };
-                    fixedCount += RotateTextGroup(tr, single, items[i].Center, targetRad, mode, false);
+                    fixedCount += RotateTextGroup(tr, single, items[i].Center, targetRad, mode, false, preserveMirrorFlags);
                 }
                 return fixedCount;
             }
@@ -1183,12 +1185,12 @@ namespace XY_Toolbox
                     if (grp[k].MaxPt.Y > maxY) maxY = grp[k].MaxPt.Y;
                 }
                 Point3d grpCenter = new Point3d((minX + maxX) * 0.5, (minY + maxY) * 0.5, 0.0);
-                fixedCount += RotateTextGroup(tr, grp, grpCenter, targetRad, mode, mode != 2);
+                fixedCount += RotateTextGroup(tr, grp, grpCenter, targetRad, mode, mode != 2, preserveMirrorFlags);
             }
             return fixedCount;
         }
 
-        private static int RotateTextGroup(Transaction tr, List<TextItem> grp, Point3d center, double targetRad, int mode, bool includeTightBoxes)
+        private static int RotateTextGroup(Transaction tr, List<TextItem> grp, Point3d center, double targetRad, int mode, bool includeTightBoxes, bool preserveMirrorFlags = false)
         {
             if (grp == null || grp.Count == 0) return 0;
 
@@ -1232,7 +1234,7 @@ namespace XY_Toolbox
 
                 UnlockLayerIfNeeded(tr, ent);
                 ent.UpgradeOpen();
-                if (ent is DBText)
+                if (ent is DBText && !preserveMirrorFlags)
                 {
                     DBText t = (DBText)ent;
                     if (t.IsMirroredInX) { t.IsMirroredInX = false; anyMirroredCleared = true; }
@@ -1517,6 +1519,28 @@ namespace XY_Toolbox
                 {
                     hasCircleFrame = true;
                 }
+                else if (subObj is Polyline)
+                {
+                    Polyline pl = (Polyline)subObj;
+                    if (pl.HasBulges && pl.NumberOfVertices >= 2)
+                    {
+                        bool isClosed = pl.Closed || (pl.GetPoint2dAt(0).GetDistanceTo(pl.GetPoint2dAt(pl.NumberOfVertices - 1)) < 1e-2);
+                        if (isClosed)
+                        {
+                            try
+                            {
+                                Extents3d pe = pl.GeometricExtents;
+                                double pw = pe.MaxPoint.X - pe.MinPoint.X;
+                                double ph = pe.MaxPoint.Y - pe.MinPoint.Y;
+                                if (pw > 1e-3 && ph > 1e-3 && Math.Abs(pw - ph) <= Math.Max(pw, ph) * 0.15)
+                                {
+                                    hasCircleFrame = true;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
                 else
                 {
                     AttributeDefinition ad = subObj as AttributeDefinition;
@@ -1529,6 +1553,17 @@ namespace XY_Toolbox
             if (hasCircleFrame || attDefs.Count == 0)
             {
                 return false;
+            }
+
+            // 若有可见属性未在当前块定义中匹配到 ATTDEF，避免只重映射部分属性导致重叠
+            foreach (ObjectId attId in br.AttributeCollection)
+            {
+                AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                if (att == null || att.IsErased || att.Invisible) continue;
+                if (!attDefs.ContainsKey(att.Tag))
+                {
+                    return false;
+                }
             }
 
             Point3d localFrameCenter;
@@ -2073,11 +2108,32 @@ namespace XY_Toolbox
             if (ent is DBText)
             {
                 DBText t = (DBText)ent;
-                if (t.Normal.Z < 0) t.Normal = Vector3d.ZAxis;
-                t.IsMirroredInX = false;
-                t.IsMirroredInY = blockMirrored;
-                t.Rotation = NormalizeAngle(Math.Atan2(desiredLocalDir.Y, desiredLocalDir.X));
-                try { t.AdjustAlignment(db); } catch { }
+                bool targetMirrorX = false;
+                bool targetMirrorY = blockMirrored;
+                bool needMirrorFix = (t.IsMirroredInX != targetMirrorX) || (t.IsMirroredInY != targetMirrorY) || (t.Normal.Z < 0);
+                if (needMirrorFix)
+                {
+                    if (t.Normal.Z < 0) t.Normal = Vector3d.ZAxis;
+                    t.IsMirroredInX = targetMirrorX;
+                    t.IsMirroredInY = targetMirrorY;
+                    try { t.AdjustAlignment(db); } catch { }
+
+                    Point3d cMid = GetVisualCenterLocal(ent);
+                    Vector3d midShift = c0 - cMid;
+                    if (midShift.Length > 1e-4)
+                    {
+                        ent.TransformBy(Matrix3d.Displacement(midShift));
+                    }
+                }
+
+                double targetLocalRot = NormalizeAngle(Math.Atan2(desiredLocalDir.Y, desiredLocalDir.X));
+                double localDelta = NormalizeAngle(targetLocalRot - t.Rotation);
+                if (localDelta > Math.PI) localDelta -= Math.PI * 2.0;
+                if (Math.Abs(localDelta) > 1e-3)
+                {
+                    Point3d rotCenter = GetVisualCenterLocal(ent);
+                    ent.TransformBy(Matrix3d.Rotation(localDelta, Vector3d.ZAxis, rotCenter));
+                }
 
                 AttributeReference att = t as AttributeReference;
                 if (att != null && att.IsMTextAttribute)
@@ -2101,13 +2157,13 @@ namespace XY_Toolbox
                 MText mt = (MText)ent;
                 mt.Normal = blockMirrored ? -Vector3d.ZAxis : Vector3d.ZAxis;
                 mt.Direction = desiredLocalDir;
-            }
 
-            Point3d c1 = GetVisualCenterLocal(ent);
-            Vector3d shift = c0 - c1;
-            if (shift.Length > 1e-4)
-            {
-                ent.TransformBy(Matrix3d.Displacement(shift));
+                Point3d c1 = GetVisualCenterLocal(ent);
+                Vector3d shift = c0 - c1;
+                if (shift.Length > 1e-4)
+                {
+                    ent.TransformBy(Matrix3d.Displacement(shift));
+                }
             }
             return true;
         }

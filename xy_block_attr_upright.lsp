@@ -1,16 +1,16 @@
 ;; ========================================================
-;; XY¹¤¾ßÏä - Í¼¿éÊôĞÔÎÄ×Ö·Ö×é×ªÕıÒıÇæ (xy_block_attr_upright.lsp)
-;; ±àÂë: ANSI / GBK (¼æÈİÈ«°æ±¾ AutoCAD¡¢ÌìÕı½¨ÖşÓëº£Áú»·¾³)
-;; ºËĞÄÌØĞÔ:
-;;   1. Ö§³ÖÆÕÍ¨ÊôĞÔ¿éÓë¶¯Ì¬¿é (*Uxxx ÄäÃû¿éÎŞËğ´¦Àí)
-;;   2. Ö§³Ö 4 ÖÖ¹¤×÷Ä£Ê½:
-;;      0 = ³É×éĞ­Í¬×ªÕı (°´Ô²/¿òÖĞĞÄ»òÁÚ½ü¾ÛÀàÕûÌå»ØÕı£¬±£³ÖÉÏÏÂÏà¶ÔÎ»ÖÃ)
-;;      1 = µ¥×Ö¸÷×ÔÔ­µØ×ªÕı (ÈÆ×ÔÉí°üÎ§ºĞÖĞĞÄ»ØÕı)
-;;      2 = ½ö·Àµ¹ÖÃÄ£Ê½ (±£Áô90¶ÈÊúÏò£¬½ö½«µ¹ÖÃÎÄ×ÖÈÆ×éÖĞĞÄ·­×ª180¶È)
-;;      3 = Õû¿é±êÇ©»ØÕı (×¨ÖÎ·Ç¶Ô³Æ´ø¿ò±êÇ©¿é£¬Á¬¿ò´ø×ÖÕûÌå»ØÕı)
-;;   3. Ö§³Ö×Ô¶¨ÒåÄ¿±ê½Ç¶È (0=Ëæµ±Ç°UCSË®Æ½, 1=×Ô¶¨Òå½Ç¶È¶ÈÊı)
-;;   4. Ö§³ÖºóÌ¨ÊµÊ±ÊØÎÀ¾²Ä¬µ÷ÓÃ (xy:bau-run-on-handles)
-;;   5. ÃüÁî¹æ·¶: XKZZ / XKZ (X+¿é×ªÕı)
+;; XYå·¥å…·ç®± - å›¾å—å±æ€§æ–‡å­—åˆ†ç»„è½¬æ­£å¼•æ“ (xy_block_attr_upright.lsp)
+;; ç¼–ç : ANSI / GBK (å…¼å®¹å…¨ç‰ˆæœ¬ AutoCADã€å¤©æ­£å»ºç­‘ä¸æµ·é¾™ç¯å¢ƒ)
+;; æ ¸å¿ƒç‰¹æ€§:
+;;   1. æ”¯æŒæ™®é€šå±æ€§å—ä¸åŠ¨æ€å— (*Uxxx åŒ¿åå—æ— æŸå¤„ç†)
+;;   2. æ”¯æŒ 4 ç§å·¥ä½œæ¨¡å¼:
+;;      0 = æˆç»„ååŒè½¬æ­£ (æŒ‰åœ†/æ¡†ä¸­å¿ƒæˆ–é‚»è¿‘èšç±»æ•´ä½“å›æ­£ï¼Œä¿æŒä¸Šä¸‹ç›¸å¯¹ä½ç½®)
+;;      1 = å•å­—å„è‡ªåŸåœ°è½¬æ­£ (ç»•è‡ªèº«åŒ…å›´ç›’ä¸­å¿ƒå›æ­£)
+;;      2 = ä»…é˜²å€’ç½®æ¨¡å¼ (ä¿ç•™90åº¦ç«–å‘ï¼Œä»…å°†å€’ç½®æ–‡å­—ç»•ç»„ä¸­å¿ƒç¿»è½¬180åº¦)
+;;      3 = æ•´å—æ ‡ç­¾å›æ­£ (ä¸“æ²»éå¯¹ç§°å¸¦æ¡†æ ‡ç­¾å—ï¼Œè¿æ¡†å¸¦å­—æ•´ä½“å›æ­£)
+;;   3. æ”¯æŒè‡ªå®šä¹‰ç›®æ ‡è§’åº¦ (0=éšå½“å‰UCSæ°´å¹³, 1=è‡ªå®šä¹‰è§’åº¦åº¦æ•°)
+;;   4. æ”¯æŒåå°å®æ—¶å®ˆå«é™é»˜è°ƒç”¨ (xy:bau-run-on-handles)
+;;   5. å‘½ä»¤è§„èŒƒ: XKZZ / XKZ (X+å—è½¬æ­£)
 ;; ========================================================
 
 (vl-load-com)
@@ -20,7 +20,7 @@
 (if (null *XY_BAU_CUSTOM_DEG*) (setq *XY_BAU_CUSTOM_DEG* 0.0))
 
 ;; --------------------------------------------------------
-;; 1. »ù´¡Â·¾¶ÓëÅäÖÃ³Ö¾Ã»¯
+;; 1. åŸºç¡€è·¯å¾„ä¸é…ç½®æŒä¹…åŒ–
 ;; --------------------------------------------------------
 (defun xy:bau-get-dir ( / p )
   (if xy:get-toolbox-dir
@@ -124,7 +124,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 2. ÊıÑ§½Ç¶ÈÓë×ø±ê±ä»»¸¨Öú
+;; 2. æ•°å­¦è§’åº¦ä¸åæ ‡å˜æ¢è¾…åŠ©
 ;; --------------------------------------------------------
 (defun xy:bau-norm-angle ( ang / two-pi )
   (setq two-pi (* 2.0 pi))
@@ -148,7 +148,7 @@
 (defun xy:bau-calc-delta ( cur-ang target-ang mode / raw-diff )
   (setq raw-diff (xy:bau-norm-angle (- target-ang cur-ang)))
   (if (= mode 2)
-    ;; ½ö·Àµ¹ÖÃ(¿É¶ÁĞÔÄ£Ê½): Æ«²îÔÚ (-90, 90] ÄÚ±£³Ö²»±ä, ·ñÔò·­×ª 180 ¶È
+    ;; ä»…é˜²å€’ç½®(å¯è¯»æ€§æ¨¡å¼): åå·®åœ¨ (-90, 90] å†…ä¿æŒä¸å˜, å¦åˆ™ç¿»è½¬ 180 åº¦
     (if (and (> raw-diff (- (/ pi 2.0) 1e-4)) (<= raw-diff (+ (/ pi 2.0) 1e-4)))
       0.0
       pi
@@ -175,7 +175,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 3. ÌáÈ¡Í¼¿éÄÚµÄÔ²Óë±ÕºÏ¾ØĞÎÂÖÀªÖĞĞÄ (WCS)
+;; 3. æå–å›¾å—å†…çš„åœ†ä¸é—­åˆçŸ©å½¢è½®å»“ä¸­å¿ƒ (WCS)
 ;; --------------------------------------------------------
 (defun xy:bau-get-block-centers ( ins-ent ins-vla / blk-name blk-tbl blk-dxf blk-origin ins-dxf ins-pt rot sx sy sz scale-max ent dxf etype c-pt r w-pt pts xs ys minx maxx miny maxy w h cx cy centers )
   (setq blk-name (vla-get-Name ins-vla))
@@ -208,7 +208,7 @@
            (if (and c-pt r (> r 0.0))
              (progn
                (setq w-pt (xy:bau-mcs-to-wcs c-pt blk-origin ins-pt rot sx sy sz ins-ent))
-               (setq centers (cons (list w-pt (* r scale-max)) centers))
+               (setq centers (cons (list w-pt (* r scale-max) c-pt r) centers))
              )
            )
           )
@@ -232,7 +232,7 @@
                    (setq cx (/ (+ minx maxx) 2.0)
                          cy (/ (+ miny maxy) 2.0))
                    (setq w-pt (xy:bau-mcs-to-wcs (list cx cy 0.0) blk-origin ins-pt rot sx sy sz ins-ent))
-                   (setq centers (cons (list w-pt (* (/ (max w h) 2.0) scale-max)) centers))
+                   (setq centers (cons (list w-pt (* (/ (max w h) 2.0) scale-max) (list cx cy 0.0) (/ (max w h) 2.0)) centers))
                  )
                )
              )
@@ -247,7 +247,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 4. ÊôĞÔ°üÎ§ºĞÓë¿É¼ûĞÔ¶ÁÈ¡
+;; 4. å±æ€§åŒ…å›´ç›’ä¸å¯è§æ€§è¯»å–
 ;; --------------------------------------------------------
 (defun xy:bau-get-attr-info ( attr-vla / min-var max-var res p1 p2 cx cy h )
   (if (and (= (vla-get-Invisible attr-vla) :vlax-false)
@@ -270,7 +270,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 5. Í¼²ã½âËøÓë»Ö¸´
+;; 5. å›¾å±‚è§£é”ä¸æ¢å¤
 ;; --------------------------------------------------------
 (defun xy:bau-unlock-all-layers ( / doc lyrs locked-list )
   (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
@@ -293,7 +293,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 6. ºËĞÄÂß¼­: µ¥¸öÍ¼¿éÊôĞÔ×ªÕı / Õû¿é»ØÕı´¦Àí
+;; 6. æ ¸å¿ƒé€»è¾‘: å•ä¸ªå›¾å—å±æ€§è½¬æ­£ / æ•´å—å›æ­£å¤„ç†
 ;; --------------------------------------------------------
 (defun xy:bau-rotate-group ( attr-infos rot-center target-ang mode / first-attr a cur-ang delta changed )
   (setq changed 0)
@@ -411,8 +411,8 @@
   )
 )
 
-(defun xy:bau-fix-circle-vertical-order ( ins-ent ins-vla attr-infos rot-center target-ang / blk-name blk-tbl attdef-ys ent dxf tag ap1 ap2 ay up-x up-y live-infos li a1 a2 t1 t2 def-y1 def-y2 wcs-y1 wcs-y2 inverted moved c1 cy-proj delta-v mv-vec )
-  ;; ÏÈË¢ĞÂĞı×ªºóµÄÊµÊ±×ø±ê£¬±ÜÃâÑØÓÃĞı×ªÇ°¾É×ø±êµ¼ÖÂ¶ş´Î´íÎ»
+(defun xy:bau-fix-circle-vertical-order ( ins-ent ins-vla attr-infos rot-center target-ang local-pt local-r / blk-name blk-tbl attdef-ys local-attdef-ys ent dxf tag ap1 ap2 ax ay up-x up-y live-infos li a1 a2 t1 t2 def-y1 def-y2 wcs-y1 wcs-y2 inverted moved c1 cy-proj delta-v mv-vec )
+  ;; å…ˆåˆ·æ–°æ—‹è½¬åçš„å®æ—¶åæ ‡ï¼Œé¿å…æ²¿ç”¨æ—‹è½¬å‰æ—§åæ ‡å¯¼è‡´äºŒæ¬¡é”™ä½
   (setq moved 0)
   (setq live-infos nil)
   (foreach item attr-infos
@@ -420,7 +420,7 @@
     (if li (setq live-infos (cons li live-infos)))
   )
   (setq attr-infos (reverse live-infos))
-  (if (and attr-infos (>= (length attr-infos) 2))
+  (if (and attr-infos (>= (length attr-infos) 1))
     (progn
       (setq blk-name (vla-get-Name ins-vla))
       (setq blk-tbl (tblobjname "BLOCK" blk-name))
@@ -434,9 +434,15 @@
                 (setq tag (strcase (cdr (assoc 2 dxf))))
                 (setq ap1 (cdr (assoc 10 dxf))
                       ap2 (cdr (assoc 11 dxf)))
-                (setq ay (if (and ap2 (or (/= (cdr (assoc 72 dxf)) 0) (/= (cdr (assoc 74 dxf)) 0)))
-                           (cadr ap2)
-                           (cadr ap1)))
+                (if (and ap2 (or (/= (cdr (assoc 72 dxf)) 0) (/= (cdr (assoc 74 dxf)) 0)))
+                  (setq ax (car ap2) ay (cadr ap2))
+                  (setq ax (car ap1) ay (cadr ap1))
+                )
+                (if (and local-pt local-r (<= (distance (list ax ay 0.0) local-pt) (* local-r 1.15)))
+                  (if (not (assoc tag local-attdef-ys))
+                    (setq local-attdef-ys (cons (cons tag ay) local-attdef-ys))
+                  )
+                )
                 (if (not (assoc tag attdef-ys))
                   (setq attdef-ys (cons (cons tag ay) attdef-ys))
                 )
@@ -459,9 +465,15 @@
                     (setq tag (strcase (cdr (assoc 2 dxf))))
                     (setq ap1 (cdr (assoc 10 dxf))
                           ap2 (cdr (assoc 11 dxf)))
-                    (setq ay (if (and ap2 (or (/= (cdr (assoc 72 dxf)) 0) (/= (cdr (assoc 74 dxf)) 0)))
-                               (cadr ap2)
-                               (cadr ap1)))
+                    (if (and ap2 (or (/= (cdr (assoc 72 dxf)) 0) (/= (cdr (assoc 74 dxf)) 0)))
+                      (setq ax (car ap2) ay (cadr ap2))
+                      (setq ax (car ap1) ay (cadr ap1))
+                    )
+                    (if (and local-pt local-r (<= (distance (list ax ay 0.0) local-pt) (* local-r 1.15)))
+                      (if (not (assoc tag local-attdef-ys))
+                        (setq local-attdef-ys (cons (cons tag ay) local-attdef-ys))
+                      )
+                    )
                     (if (not (assoc tag attdef-ys))
                       (setq attdef-ys (cons (cons tag ay) attdef-ys))
                     )
@@ -473,32 +485,52 @@
           )
         )
       )
+      (if local-attdef-ys (setq attdef-ys local-attdef-ys))
       (if attdef-ys
         (progn
           (setq up-x (- (sin target-ang))
                 up-y (cos target-ang))
           (setq inverted nil)
-          (foreach a1 attr-infos
-            (setq t1 (strcase (vla-get-TagString (car a1))))
-            (setq def-y1 (cdr (assoc t1 attdef-ys)))
-            (if def-y1
-              (progn
-                (setq wcs-y1 (+ (* (- (car (cadr a1)) (car rot-center)) up-x)
-                                (* (- (cadr (cadr a1)) (cadr rot-center)) up-y)))
-                (foreach a2 attr-infos
-                  (if (not (eq a1 a2))
-                    (progn
-                      (setq t2 (strcase (vla-get-TagString (car a2))))
-                      (setq def-y2 (cdr (assoc t2 attdef-ys)))
-                      (if (and def-y2 (> (- def-y1 def-y2) 0.1))
-                        (progn
-                          (setq wcs-y2 (+ (* (- (car (cadr a2)) (car rot-center)) up-x)
-                                          (* (- (cadr (cadr a2)) (cadr rot-center)) up-y)))
-                          (if (< (- wcs-y1 wcs-y2) -0.1)
-                            (setq inverted T)
+          (if (>= (length attr-infos) 2)
+            (foreach a1 attr-infos
+              (setq t1 (strcase (vla-get-TagString (car a1))))
+              (setq def-y1 (cdr (assoc t1 attdef-ys)))
+              (if def-y1
+                (progn
+                  (setq wcs-y1 (+ (* (- (car (cadr a1)) (car rot-center)) up-x)
+                                  (* (- (cadr (cadr a1)) (cadr rot-center)) up-y)))
+                  (foreach a2 attr-infos
+                    (if (not (eq a1 a2))
+                      (progn
+                        (setq t2 (strcase (vla-get-TagString (car a2))))
+                        (setq def-y2 (cdr (assoc t2 attdef-ys)))
+                        (if (and def-y2 (> (- def-y1 def-y2) 0.1))
+                          (progn
+                            (setq wcs-y2 (+ (* (- (car (cadr a2)) (car rot-center)) up-x)
+                                            (* (- (cadr (cadr a2)) (cadr rot-center)) up-y)))
+                            (if (< (- wcs-y1 wcs-y2) -0.1)
+                              (setq inverted T)
+                            )
                           )
                         )
                       )
+                    )
+                  )
+                )
+              )
+            )
+            (if local-pt
+              (progn
+                (setq a1 (car attr-infos))
+                (setq t1 (strcase (vla-get-TagString (car a1))))
+                (setq def-y1 (cdr (assoc t1 attdef-ys)))
+                (if def-y1
+                  (progn
+                    (setq wcs-y1 (+ (* (- (car (cadr a1)) (car rot-center)) up-x)
+                                    (* (- (cadr (cadr a1)) (cadr rot-center)) up-y)))
+                    (if (or (and (> (- def-y1 (cadr local-pt)) 0.1) (< wcs-y1 -0.1))
+                            (and (< (- def-y1 (cadr local-pt)) -0.1) (> wcs-y1 0.1)))
+                      (setq inverted T)
                     )
                   )
                 )
@@ -567,11 +599,11 @@
                       (setq existing (assoc best-idx circle-groups))
                       (if existing
                         (setq circle-groups
-                               (subst (list best-idx (cadr existing) (cons info (caddr existing)))
+                               (subst (list best-idx (cadr existing) (cons info (caddr existing)) (cadddr existing) (nth 4 existing))
                                       existing
                                       circle-groups))
                         (setq circle-groups
-                               (cons (list best-idx (car (nth best-idx centers)) (list info))
+                               (cons (list best-idx (car (nth best-idx centers)) (list info) (caddr (nth best-idx centers)) (cadddr (nth best-idx centers)))
                                      circle-groups))
                       )
                     )
@@ -583,7 +615,7 @@
                                          (xy:bau-rotate-group (reverse (caddr grp-pair)) (cadr grp-pair) target-ang mode)))
                   (if (/= mode 1)
                     (setq total-changed (+ total-changed
-                                           (xy:bau-fix-circle-vertical-order ins-ent ins-vla (reverse (caddr grp-pair)) (cadr grp-pair) target-ang)))
+                                           (xy:bau-fix-circle-vertical-order ins-ent ins-vla (reverse (caddr grp-pair)) (cadr grp-pair) target-ang (cadddr grp-pair) (nth 4 grp-pair))))
                   )
                 )
                 (if free-infos
@@ -606,7 +638,7 @@
 )
 
 ;; --------------------------------------------------------
-;; 7. ¹© C# ÊµÊ±×Ô¶¯ÊØÎÀµ÷ÓÃµÄ¾²Ä¬½Ó¿Ú (°´¾ä±úÁĞ±íÅúÁ¿´¦Àí)
+;; 7. ä¾› C# å®æ—¶è‡ªåŠ¨å®ˆå«è°ƒç”¨çš„é™é»˜æ¥å£ (æŒ‰å¥æŸ„åˆ—è¡¨æ‰¹é‡å¤„ç†)
 ;; --------------------------------------------------------
 (defun xy:bau-run-on-handles ( handles / locked-lyrs target-ang ent cnt total )
   (xy:bau-load-config)
@@ -631,15 +663,15 @@
 )
 
 ;; --------------------------------------------------------
-;; 8. Ö÷ÃüÁîÈë¿Ú: XY_BLOCK_ATTR_UPRIGHT (XKZZ / XKZ)
+;; 8. ä¸»å‘½ä»¤å…¥å£: XY_BLOCK_ATTR_UPRIGHT (XKZZ / XKZ)
 ;; --------------------------------------------------------
 (defun xy:bau-mode-name ( m / )
   (cond
-    ((= m 0) "³É×éĞ­Í¬×ªÕı(±£³ÖÔ²ÄÚ/¿òÄÚÏà¶ÔÎ»ÖÃ)")
-    ((= m 1) "µ¥×Ö¸÷×ÔÔ­µØ×ªÕı")
-    ((= m 2) "½ö·Àµ¹ÖÃ(±£Áô90¶ÈÊúÏò£¬µ¹×Ö·­Õı180¶È)")
-    ((= m 3) "Õû¿é±êÇ©»ØÕı(Á¬¿ò´ø×ÖÕûÌå»ØÕı)")
-    (T "³É×éĞ­Í¬×ªÕı")
+    ((= m 0) "æˆç»„ååŒè½¬æ­£(ä¿æŒåœ†å†…/æ¡†å†…ç›¸å¯¹ä½ç½®)")
+    ((= m 1) "å•å­—å„è‡ªåŸåœ°è½¬æ­£")
+    ((= m 2) "ä»…é˜²å€’ç½®(ä¿ç•™90åº¦ç«–å‘ï¼Œå€’å­—ç¿»æ­£180åº¦)")
+    ((= m 3) "æ•´å—æ ‡ç­¾å›æ­£(è¿æ¡†å¸¦å­—æ•´ä½“å›æ­£)")
+    (T "æˆç»„ååŒè½¬æ­£")
   )
 )
 
@@ -653,7 +685,7 @@
     (vl-catch-all-apply 'vla-EndUndoMark (list doc))
     (setq *error* old-err)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[XY¹¤¾ßÏä] Í¼¿éÊôĞÔ×ªÕıÒì³£: " msg))
+      (princ (strcat "\n[XYå·¥å…·ç®±] å›¾å—å±æ€§è½¬æ­£å¼‚å¸¸: " msg))
     )
     (princ)
   )
@@ -667,31 +699,31 @@
     (progn
       (setq loop T ss nil)
       (while loop
-        (princ (strcat "\n[XY¹¤¾ßÏä-¿é×Ö×ªÕı] Ä£Ê½: " (xy:bau-mode-name mode)
-                       " | Ä¿±ê½Ç: " (if (= *XY_BAU_ANG_MODE* 0) "ËæUCSË®Æ½(0¶È)" (strcat (rtos *XY_BAU_CUSTOM_DEG* 2 1) "¶È"))))
+        (princ (strcat "\n[XYå·¥å…·ç®±-å—å­—è½¬æ­£] æ¨¡å¼: " (xy:bau-mode-name mode)
+                       " | ç›®æ ‡è§’: " (if (= *XY_BAU_ANG_MODE* 0) "éšUCSæ°´å¹³(0åº¦)" (strcat (rtos *XY_BAU_CUSTOM_DEG* 2 1) "åº¦"))))
         (initget "M A")
-        (setq kw (entsel "\nÇëµãÑ¡Í¼¿é/ÎÄ×Ö£¬»òÖ±½Ó»Ø³µ½øÈë¿òÑ¡ [ÇĞ»»Ä£Ê½(M)/ÉèÄ¿±ê½Ç(A)]: "))
+        (setq kw (entsel "\nè¯·ç‚¹é€‰å›¾å—/æ–‡å­—ï¼Œæˆ–ç›´æ¥å›è½¦è¿›å…¥æ¡†é€‰ [åˆ‡æ¢æ¨¡å¼(M)/è®¾ç›®æ ‡è§’(A)]: "))
         (cond
           ((= kw "M")
            (setq mode (rem (1+ mode) 4))
            (xy:bau-set-mode mode)
-           (princ (strcat "\n>> ÒÑÇĞ»»Îª: " (xy:bau-mode-name mode)))
+           (princ (strcat "\n>> å·²åˆ‡æ¢ä¸º: " (xy:bau-mode-name mode)))
           )
           ((= kw "A")
            (initget "U")
-           (setq ang-kw (getreal "\nÇëÊäÈëÄ¿±ê½Ç¶È(¶È) »ò [Ëæµ±Ç°UCSË®Æ½(U)] <0>: "))
+           (setq ang-kw (getreal "\nè¯·è¾“å…¥ç›®æ ‡è§’åº¦(åº¦) æˆ– [éšå½“å‰UCSæ°´å¹³(U)] <0>: "))
            (cond
              ((= ang-kw "U")
               (xy:bau-set-angle 0 0.0)
-              (princ "\n>> Ä¿±ê½Ç¶ÈÒÑÉèÎª: Ëæµ±Ç° UCS Ë®Æ½ (0¶È)")
+              (princ "\n>> ç›®æ ‡è§’åº¦å·²è®¾ä¸º: éšå½“å‰ UCS æ°´å¹³ (0åº¦)")
              )
              ((numberp ang-kw)
               (xy:bau-set-angle 1 ang-kw)
-              (princ (strcat "\n>> Ä¿±ê½Ç¶ÈÒÑÉèÎª: " (rtos ang-kw 2 1) " ¶È"))
+              (princ (strcat "\n>> ç›®æ ‡è§’åº¦å·²è®¾ä¸º: " (rtos ang-kw 2 1) " åº¦"))
              )
              (T
               (xy:bau-set-angle 0 0.0)
-              (princ "\n>> Ä¿±ê½Ç¶ÈÒÑÉèÎª: Ëæµ±Ç° UCS Ë®Æ½ (0¶È)")
+              (princ "\n>> ç›®æ ‡è§’åº¦å·²è®¾ä¸º: éšå½“å‰ UCS æ°´å¹³ (0åº¦)")
              )
            )
           )
@@ -701,11 +733,11 @@
                (setq ss (ssadd (car kw)))
                (setq loop nil)
              )
-             (princ "\n[ÌáÊ¾] ËùÑ¡¶ÔÏó²»ÊÇÍ¼¿é»òÎÄ×Ö£¬ÇëÖØĞÂÑ¡Ôñ¡£")
+             (princ "\n[æç¤º] æ‰€é€‰å¯¹è±¡ä¸æ˜¯å›¾å—æˆ–æ–‡å­—ï¼Œè¯·é‡æ–°é€‰æ‹©ã€‚")
            )
           )
           (T
-           (princ "\nÇë¿òÑ¡ĞèÒª×ªÕıµÄÍ¼¿é»òÎÄ×Ö(Ö§³ÖÊôĞÔ¿é/ÒıÏß¿é/µ¥ĞĞ¶àĞĞÎÄ×Ö): ")
+           (princ "\nè¯·æ¡†é€‰éœ€è¦è½¬æ­£çš„å›¾å—æˆ–æ–‡å­—(æ”¯æŒå±æ€§å—/å¼•çº¿å—/å•è¡Œå¤šè¡Œæ–‡å­—): ")
            (setq ss (ssget '((0 . "INSERT,TEXT,MTEXT,MULTILEADER"))))
            (setq loop nil)
           )
@@ -746,9 +778,9 @@
       (xy:bau-restore-layers locked-lyrs)
       (setq locked-lyrs nil)
       (vla-EndUndoMark doc)
-      (princ (strcat "\n[XY¹¤¾ßÏä] Íê³É£¡¹²´¦Àí " (itoa ins-cnt) " ¸öÍ¼¿é£¬ĞŞÕı " (itoa attr-cnt) " Ïî¡£"))
+      (princ (strcat "\n[XYå·¥å…·ç®±] å®Œæˆï¼å…±å¤„ç† " (itoa ins-cnt) " ä¸ªå›¾å—ï¼Œä¿®æ­£ " (itoa attr-cnt) " é¡¹ã€‚"))
     )
-    (princ "\n[XY¹¤¾ßÏä] Î´Ñ¡ÔñÓĞĞ§Í¼¿é»òÎÄ×Ö£¬ÒÑÈ¡Ïû¡£")
+    (princ "\n[XYå·¥å…·ç®±] æœªé€‰æ‹©æœ‰æ•ˆå›¾å—æˆ–æ–‡å­—ï¼Œå·²å–æ¶ˆã€‚")
   )
 
   (setq *error* old-err)
@@ -758,5 +790,5 @@
 (defun c:XKZZ () (c:XY_BLOCK_ATTR_UPRIGHT))
 (defun c:XKZ () (c:XY_BLOCK_ATTR_UPRIGHT))
 
-(princ "\n[XY¹¤¾ßÏä] Í¼¿éÊôĞÔÎÄ×Ö·Ö×é×ªÕıÄ£¿éÒÑ¾ÍĞ÷ (ÃüÁî: XKZZ / XKZ)")
+(princ "\n[XYå·¥å…·ç®±] å›¾å—å±æ€§æ–‡å­—åˆ†ç»„è½¬æ­£æ¨¡å—å·²å°±ç»ª (å‘½ä»¤: XKZZ / XKZ)")
 (princ)

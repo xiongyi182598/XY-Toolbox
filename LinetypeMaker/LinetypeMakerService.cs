@@ -213,7 +213,7 @@ namespace XY_LinetypeMaker
                             }
                             if (!hasCloud)
                             {
-                                mAdd.Invoke(ctrl, new object[] { targetSec, "☁️", "云线波浪", "XYYX", descCloud, actCloud });
+                                mAdd.Invoke(ctrl, new object[] { targetSec, "☁️", "制作云线", "XYYX", descCloud, actCloud });
                                 if (pnlC != null && pnlC.Controls.Count > 0)
                                 {
                                     pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_CLOUD_ROW";
@@ -250,7 +250,7 @@ namespace XY_LinetypeMaker
                                 }
                                 if (!hasCloud)
                                 {
-                                    mAdd.Invoke(ctrl, new object[] { secLt, "☁️", "云线波浪", "XYYX", descCloud, actCloud });
+                                    mAdd.Invoke(ctrl, new object[] { secLt, "☁️", "制作云线", "XYYX", descCloud, actCloud });
                                     if (pnlC != null && pnlC.Controls.Count > 0)
                                     {
                                         pnlC.Controls[pnlC.Controls.Count - 1].Tag = "XY_CLOUD_ROW";

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Drawing;
@@ -350,7 +350,7 @@ namespace XY_Deepening_Toolbox
 
     public class Commands
     {
-        public static readonly int CurrentBuildVersion = 306;
+        public static readonly int CurrentBuildVersion = 310;
 
         public static string GetApplicationDirectory()
         {
@@ -2374,7 +2374,7 @@ namespace XY_Deepening_Toolbox
         }
 
         /// <summary>
-        /// 供后台实时自动守卫调用的静默镜像反字与转正纠偏方法
+        /// 供后台实时自动守卫调用的静默镜像反字纠偏方法（保持原有纯消镜像行为，不干扰圆框属性重排）
         /// </summary>
         public static void CorrectMirroredObjectIds(Document doc, IEnumerable<ObjectId> ids)
         {
@@ -2385,7 +2385,39 @@ namespace XY_Deepening_Toolbox
                 using (doc.LockDocument())
                 using (Transaction tr = db.TransactionManager.StartTransaction())
                 {
-                    XY_Toolbox.BlockTextUprightEngine.CorrectAllTextAndBlocks(doc, tr, ids, false);
+                    BlockTable bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
+                    foreach (ObjectId objId in ids)
+                    {
+                        if (objId.IsNull || objId.IsErased) continue;
+                        DBObject dbObj = tr.GetObject(objId, OpenMode.ForRead);
+                        BlockReference blkRef = dbObj as BlockReference;
+                        if (blkRef != null)
+                        {
+                            ObjectId btrId = blkRef.IsDynamicBlock ? blkRef.DynamicBlockTableRecord : blkRef.BlockTableRecord;
+                            BlockTableRecord btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+
+                            if (blkRef.AttributeCollection != null && blkRef.AttributeCollection.Count > 0)
+                            {
+                                foreach (ObjectId attId in blkRef.AttributeCollection)
+                                {
+                                    AttributeReference attRef = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                                    if (attRef != null)
+                                    {
+                                        RestoreAttributeTextToPreMirror(blkRef, attRef, btr, tr, db);
+                                    }
+                                }
+                            }
+                            FixBlockDefinitionTextInternal(blkRef, tr, db, bt);
+                        }
+                        else
+                        {
+                            DBText txt = dbObj as DBText;
+                            if (txt != null && (txt.IsMirroredInX ^ txt.IsMirroredInY))
+                            {
+                                FlipTextInPlacePreservingCenter(txt, db);
+                            }
+                        }
+                    }
                     tr.Commit();
                 }
             }
@@ -2451,26 +2483,101 @@ namespace XY_Deepening_Toolbox
         private static bool FixBlockDefinitionTextInternal(BlockReference blkRef, Transaction tr, Database db, BlockTable bt)
         {
             BlockTableRecord btr = tr.GetObject(blkRef.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
-            if (btr == null || btr.IsLayout || btr.IsAnonymous) return false;
+            if (btr == null || btr.IsLayout || btr.IsFromExternalReference) return false;
+
+            Matrix3d tf = blkRef.BlockTransform;
+            CoordinateSystem3d cs = tf.CoordinateSystem3d;
+            double det = cs.Xaxis.CrossProduct(cs.Yaxis).DotProduct(cs.Zaxis);
+            bool isBlockMirrored = (blkRef.ScaleFactors.X * blkRef.ScaleFactors.Y < -1e-6) || (det < -1e-6);
+            if (!isBlockMirrored) return false;
+
+            // 识别是否为上下镜像（块局部 Y 轴经变换后与 WCS +Y 反向）
+            bool isVerticalMirror = cs.Yaxis.Y < -1e-6;
 
             List<ObjectId> textIds = new List<ObjectId>();
+            List<KeyValuePair<Point3d, double>> circleFrames = new List<KeyValuePair<Point3d, double>>();
+            Point3d frameCenterLocal = Point3d.Origin;
+            bool hasFrameCenter = false;
+
+            double minX = double.MaxValue, maxX = double.MinValue;
+            double minY = double.MaxValue, maxY = double.MinValue;
+            bool hasGeomBounds = false;
+
             foreach (ObjectId id in btr)
             {
-                if (id.ObjectClass.DxfName.Equals("TEXT", StringComparison.OrdinalIgnoreCase))
+                Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
+                if (ent == null || ent.IsErased) continue;
+
+                if (ent is Circle)
                 {
-                    DBText t = tr.GetObject(id, OpenMode.ForRead) as DBText;
-                    if (t != null)
+                    Circle cir = (Circle)ent;
+                    circleFrames.Add(new KeyValuePair<Point3d, double>(cir.Center, cir.Radius));
+                    frameCenterLocal = cir.Center;
+                    hasFrameCenter = true;
+                }
+                else if (ent is DBText && !(ent is AttributeDefinition))
+                {
+                    DBText t = (DBText)ent;
+                    bool isVisuallyMirrored = true ^ t.IsMirroredInX ^ t.IsMirroredInY;
+                    if (isVisuallyMirrored)
                     {
-                        bool isVisuallyMirrored = true ^ t.IsMirroredInX ^ t.IsMirroredInY;
-                        if (isVisuallyMirrored)
+                        textIds.Add(id);
+                    }
+                }
+                else if (ent is MText)
+                {
+                    textIds.Add(id);
+                }
+                else if (!(ent is AttributeDefinition))
+                {
+                    try
+                    {
+                        Extents3d ext = ent.GeometricExtents;
+                        if (ext.MinPoint.X < minX) minX = ext.MinPoint.X;
+                        if (ext.MaxPoint.X > maxX) maxX = ext.MaxPoint.X;
+                        if (ext.MinPoint.Y < minY) minY = ext.MinPoint.Y;
+                        if (ext.MaxPoint.Y > maxY) maxY = ext.MaxPoint.Y;
+                        hasGeomBounds = true;
+
+                        Autodesk.AutoCAD.DatabaseServices.Polyline pl = ent as Autodesk.AutoCAD.DatabaseServices.Polyline;
+                        if (pl != null && pl.Closed)
                         {
-                            textIds.Add(id);
+                            double pw = ext.MaxPoint.X - ext.MinPoint.X;
+                            double ph = ext.MaxPoint.Y - ext.MinPoint.Y;
+                            if (pw > 1e-3 && ph > 1e-3 && Math.Max(pw, ph) / Math.Min(pw, ph) < 1.6)
+                            {
+                                Point3d pc = new Point3d((ext.MinPoint.X + ext.MaxPoint.X) * 0.5, (ext.MinPoint.Y + ext.MaxPoint.Y) * 0.5, 0.0);
+                                circleFrames.Add(new KeyValuePair<Point3d, double>(pc, Math.Max(pw, ph) * 0.5));
+                            }
                         }
                     }
+                    catch { }
                 }
             }
 
+            if (!hasFrameCenter && hasGeomBounds)
+            {
+                frameCenterLocal = new Point3d((minX + maxX) * 0.5, (minY + maxY) * 0.5, 0.0);
+                hasFrameCenter = true;
+            }
+
             if (textIds.Count == 0) return false;
+
+            // 准备垂直镜像局部辅助信息
+            Vector3d desiredLocalDir = Vector3d.XAxis;
+            Vector3d desiredLocalUp = Vector3d.YAxis;
+            if (isVerticalMirror)
+            {
+                try
+                {
+                    Matrix3d invTf = tf.Inverse();
+                    Vector3d d = Vector3d.XAxis.TransformBy(invTf);
+                    if (d.Length > 1e-6) desiredLocalDir = d.GetNormal();
+                    Vector3d u = Vector3d.YAxis.TransformBy(invTf);
+                    if (u.Length > 1e-6) desiredLocalUp = u.GetNormal();
+                }
+                catch { }
+            }
 
             ObjectIdCollection refIds = btr.GetBlockReferenceIds(true, false);
             if (refIds.Count <= 1)
@@ -2478,29 +2585,18 @@ namespace XY_Deepening_Toolbox
                 btr.UpgradeOpen();
                 foreach (ObjectId tid in textIds)
                 {
-                    DBText t = tr.GetObject(tid, OpenMode.ForWrite) as DBText;
-                    if (t != null)
-                    {
-                        Point3d p = t.Position;
-                        t.Position = new Point3d(-p.X, p.Y, p.Z);
-                        if (t.Justify != AttachmentPoint.BaseLeft)
-                        {
-                            try
-                            {
-                                Point3d al = t.AlignmentPoint;
-                                t.AlignmentPoint = new Point3d(-al.X, al.Y, al.Z);
-                                t.AdjustAlignment(db);
-                            }
-                            catch { }
-                        }
-                        t.IsMirroredInX = true;
-                    }
+                    Entity subEnt = tr.GetObject(tid, OpenMode.ForWrite) as Entity;
+                    Point3d localCenter = ResolveTextFrameCenter(subEnt, circleFrames, frameCenterLocal);
+                    ApplyBlockInternalMirrorFix(subEnt, db, isVerticalMirror, hasFrameCenter || circleFrames.Count > 0, localCenter, desiredLocalDir, desiredLocalUp);
                 }
+                blkRef.UpgradeOpen();
+                blkRef.RecordGraphicsModified(true);
                 return true;
             }
             else
             {
-                string newBlockName = GetUniqueBlockName(bt, btr.Name + "_FZ");
+                string baseName = (string.IsNullOrEmpty(btr.Name) || btr.Name.StartsWith("*")) ? "XY_BLK_FZ" : (btr.Name + "_FZ");
+                string newBlockName = GetUniqueBlockName(bt, baseName);
                 BlockTableRecord newBtr = new BlockTableRecord();
                 newBtr.Name = newBlockName;
                 newBtr.Origin = btr.Origin;
@@ -2515,22 +2611,10 @@ namespace XY_Deepening_Toolbox
                     if (ent == null) continue;
 
                     Entity clonedEnt = ent.Clone() as Entity;
-                    DBText txt = clonedEnt as DBText;
-                    if (txt != null && textIds.Contains(id))
+                    if (textIds.Contains(id))
                     {
-                        Point3d p = txt.Position;
-                        txt.Position = new Point3d(-p.X, p.Y, p.Z);
-                        if (txt.Justify != AttachmentPoint.BaseLeft)
-                        {
-                            try
-                            {
-                                Point3d al = txt.AlignmentPoint;
-                                txt.AlignmentPoint = new Point3d(-al.X, al.Y, al.Z);
-                                txt.AdjustAlignment(db);
-                            }
-                            catch { }
-                        }
-                        txt.IsMirroredInX = true;
+                        Point3d localCenter = ResolveTextFrameCenter(clonedEnt, circleFrames, frameCenterLocal);
+                        ApplyBlockInternalMirrorFix(clonedEnt, db, isVerticalMirror, hasFrameCenter || circleFrames.Count > 0, localCenter, desiredLocalDir, desiredLocalUp);
                     }
 
                     newBtr.AppendEntity(clonedEnt);
@@ -2539,7 +2623,125 @@ namespace XY_Deepening_Toolbox
 
                 blkRef.UpgradeOpen();
                 blkRef.BlockTableRecord = newBtrId;
+                blkRef.RecordGraphicsModified(true);
                 return true;
+            }
+        }
+
+        private static Point3d ResolveTextFrameCenter(Entity ent, List<KeyValuePair<Point3d, double>> circleFrames, Point3d fallbackCenter)
+        {
+            if (ent == null || circleFrames == null || circleFrames.Count == 0) return fallbackCenter;
+            Point3d textCenter = GetEntityCenterSafe(ent);
+            double bestDist = double.MaxValue;
+            Point3d bestCenter = fallbackCenter;
+            for (int i = 0; i < circleFrames.Count; i++)
+            {
+                Point3d fc = circleFrames[i].Key;
+                double r = circleFrames[i].Value;
+                double d = textCenter.DistanceTo(fc);
+                if (d <= r * 1.15 && d < bestDist)
+                {
+                    bestDist = d;
+                    bestCenter = fc;
+                }
+            }
+            return bestCenter;
+        }
+
+        private static void ApplyBlockInternalMirrorFix(
+            Entity ent,
+            Database db,
+            bool isVerticalMirror,
+            bool hasFrameCenter,
+            Point3d frameCenterLocal,
+            Vector3d desiredLocalDir,
+            Vector3d desiredLocalUp)
+        {
+            if (ent == null) return;
+
+            if (!isVerticalMirror)
+            {
+                // 保持原有左右镜像处理逻辑完全不变
+                DBText txt = ent as DBText;
+                if (txt != null)
+                {
+                    Point3d p = txt.Position;
+                    txt.Position = new Point3d(-p.X, p.Y, p.Z);
+                    if (txt.Justify != AttachmentPoint.BaseLeft)
+                    {
+                        try
+                        {
+                            Point3d al = txt.AlignmentPoint;
+                            txt.AlignmentPoint = new Point3d(-al.X, al.Y, al.Z);
+                            txt.AdjustAlignment(db);
+                        }
+                        catch { }
+                    }
+                    txt.IsMirroredInX = true;
+                }
+                else if (ent is MText)
+                {
+                    MText mt = (MText)ent;
+                    Point3d c0 = GetEntityCenterSafe(mt);
+                    mt.Normal = -Vector3d.ZAxis;
+                    mt.Direction = Vector3d.XAxis;
+                    Point3d c1 = GetEntityCenterSafe(mt);
+                    Vector3d d = c0 - c1;
+                    if (d.Length > 1e-4) mt.TransformBy(Matrix3d.Displacement(d));
+                }
+                return;
+            }
+
+            // 上下镜像（ScaleY < 0）：
+            // 1) 将文字方向消镜像为正向（IsMirroredInY = true 抵消 ScaleY < 0）；
+            // 2) 若存在框中心（如圆心），沿框中心水平线对称翻转 Y 位置，使 EL-06 经上下镜像后仍落在下半圆原相对位置
+            Point3d oldCenter = GetEntityCenterSafe(ent);
+            Point3d targetCenter = oldCenter;
+            if (hasFrameCenter)
+            {
+                double dv = (oldCenter - frameCenterLocal).DotProduct(desiredLocalUp);
+                if (Math.Abs(dv) > 1e-4)
+                {
+                    targetCenter = oldCenter - desiredLocalUp * (2.0 * dv);
+                }
+            }
+
+            if (ent is DBText)
+            {
+                DBText t = (DBText)ent;
+                if (t.Normal.Z < 0) t.Normal = Vector3d.ZAxis;
+                t.IsMirroredInX = false;
+                t.IsMirroredInY = true;
+                try { t.AdjustAlignment(db); } catch { }
+
+                double targetRot = Math.Atan2(desiredLocalDir.Y, desiredLocalDir.X);
+                double deltaRot = targetRot - t.Rotation;
+                while (deltaRot > Math.PI) deltaRot -= Math.PI * 2.0;
+                while (deltaRot < -Math.PI) deltaRot += Math.PI * 2.0;
+                if (Math.Abs(deltaRot) > 1e-3)
+                {
+                    Point3d curC = GetEntityCenterSafe(t);
+                    t.TransformBy(Matrix3d.Rotation(deltaRot, Vector3d.ZAxis, curC));
+                }
+
+                Point3d newCenter = GetEntityCenterSafe(t);
+                Vector3d shift = targetCenter - newCenter;
+                if (shift.Length > 1e-4)
+                {
+                    t.TransformBy(Matrix3d.Displacement(shift));
+                }
+            }
+            else if (ent is MText)
+            {
+                MText mt = (MText)ent;
+                mt.Normal = -Vector3d.ZAxis;
+                mt.Direction = desiredLocalDir;
+                Point3d newCenter = GetEntityCenterSafe(mt);
+                Vector3d shift = targetCenter - newCenter;
+                if (shift.Length > 1e-4)
+                {
+                    mt.TransformBy(Matrix3d.Displacement(shift));
+                }
             }
         }
 
@@ -5601,9 +5803,6 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec1, "☀️", "逐步解冻", ResolveHotkey(hk, "CMD_FREEZE_THAW", "XJD"), 
                 "逐步解冻 (XJD)\n单步逐级恢复历史冻结图层，连续回车逐步倒退，不干扰绘图 (全解命令: XHF)", 
                 () => SendCadCommand("_.XJD "));
-            AddItemRowToSection(sec1, "🔍", "图元探测", ResolveHotkey(hk, "CMD_DETECT", "XTC"), 
-                "图元探测 (XTC)\n穿透多重复杂嵌套图块，直接探测深层子图元属性与文字", 
-                () => SendCadCommand("_.XTC "));
             AddItemRowToSection(sec1, "🔬", "图层对比", ResolveHotkey(hk, "CMD_LAYER_COMPARE", "LYC"), 
                 "图层对比 (LYC / LYCOMPARE)\n加载引用图纸，自动比对图层/线型/颜色，智能评分并一键合并", 
                 () => Commands.ShowLayerCompareDialog());
@@ -5620,7 +5819,7 @@ namespace XY_Deepening_Toolbox
 
             // 分类 2: 图块与文字工具 (默认展开，方便直观查看)
             CategorySection sec2 = CreateCategorySection("图块与文字", 10, exp2);
-            AddItemRowToSection(sec2, "🎯", "文字吸选", "XTX", 
+            AddItemRowToSection(sec2, "🎯", "文字筛选", "XTX", 
                 "智能文字选择 (XTX / XSW)\n吸管点选参考文字，按字高容差/字体样式/颜色随层极速筛选选中并置入夹点", 
                 () => SendCadCommand("_.XTX "));
             AddItemRowToSection(sec2, "🎛️", "文字看板", "XTXD", 
@@ -5635,25 +5834,22 @@ namespace XY_Deepening_Toolbox
             AddItemRowToSection(sec2, "📑", "穿透复制", ResolveHotkey(hk, "CMD_BLOCK_COPY", "KFZ"), 
                 "穿透复制 (KFZ)\n穿透大块/Xref框选原位复制物体：右拉蓝框全包/左拉绿框交叉，遇到块中块自动保留为完整子块不炸碎 (别名: XKF, XKC, NCOPYBOX)", 
                 () => SendCadCommand("_.KFZ "));
-            AddItemRowToSection(sec2, "🎨", "块内样式", ResolveHotkey(hk, "CMD_BLOCK_STYLE", "KYS"), 
+            AddItemRowToSection(sec2, "🎨", "改块内线", ResolveHotkey(hk, "CMD_BLOCK_STYLE", "KYS"), 
                 "块内改色与线型 (KYS / XKS / KYX)\n免炸开穿透单点或拉框修改块内线条颜色、线型与线型比例：支持联动同名块/独占克隆当前块(M)、吸管格式刷(S)、保护文字标注及步进撤销(U)", 
                 () => SendCadCommand("_.KYS "));
-            AddItemRowToSection(sec2, "🔤", "翻正反字", ResolveHotkey(hk, "CMD_FIX_TEXT", "FZW"), 
-                "翻正反字 / 块内转正 (FZW / XFZ)\n一键原位修正镜像与旋转倒置文字，几何中心严格锁死保持相对位置不变 (兼容块属性/块内普通字/散落字/引线/嵌套块，可在 XZZ 面板按类型过滤)", 
-                () => SendCadCommand("_.FZW "));
             AddItemRowToSection(sec2, "🧭", "块字转正", ResolveHotkey(hk, "CMD_UPRIGHT_PANEL", "XZZ"), 
                 "图块与文字转正纠偏悬浮面板 (XZZ | 命令行直达: XKZZ / XKZ)\n集成了【翻正反字(XFZ)】【成组协同转正】【单字原地转正】【仅防倒置】【整块标签回正】，支持自定义目标角度与旋转/镜像实时自动修正", 
                 () => SendCadCommand("_.XZZ "));
-            AddItemRowToSection(sec2, "✏️", "原位编块", ResolveHotkey(hk, "CMD_BLOCK_STRETCH", "XKB"), 
+            AddItemRowToSection(sec2, "✏️", "框选拖拽", ResolveHotkey(hk, "CMD_BLOCK_STRETCH", "XKB"), 
                 "原位编块 (XKB / XLS)\n免在位编辑/免炸开，直接外部框选块内线条静默S拉伸或M平移，像没成块一样无感修改", 
                 () => SendCadCommand("_.XSTRETCH "));
-            AddItemRowToSection(sec2, "🚪", "门窗编号", ResolveHotkey(hk, "CMD_MOVE_TEXT", "XSY"), 
+            AddItemRowToSection(sec2, "🚪", "改属性字", ResolveHotkey(hk, "CMD_MOVE_TEXT", "XSY"), 
                 "门窗编号精修 (XSY / MW / MY / XGA)\n专为天正门窗导出块($DorLib等)与图块属性打造：一键合并分段编号、改字体(宋体/仿宋/SHX)/字高/图层颜色、实时拖拽平移(自动保持镜像与旋转门块严格对称)", 
                 () => SendCadCommand("_.XSY "));
             AddItemRowToSection(sec2, "🧹", "图块归零", ResolveHotkey(hk, "CMD_BLOCK_ZERO", "XGL"), 
                 "图块归零 (XGL)\n穿透嵌套块，彻底清洗全图所有图块内部图元至0层，颜色线型归ByLayer", 
                 () => SendCadCommand("XGL "));
-            AddItemRowToSection(sec2, "🛠️", "外参快改", ResolveHotkey(hk, "CMD_XREF_QUICKEDIT", "XGW"),
+            AddItemRowToSection(sec2, "🛠️", "参照编辑", ResolveHotkey(hk, "CMD_XREF_QUICKEDIT", "XGW"),
                 "外参快改 (XGW / XZK / XTB)\n把外部参照直接解开当普通图改，支持修剪拉伸删除，改完自动存回原文件并还原参照（含塞进底图 XTR / 点删底图 XWS）",
                 () => Commands.ShowXrefQuickEditCommand());
             RegisterSection(sec2);
