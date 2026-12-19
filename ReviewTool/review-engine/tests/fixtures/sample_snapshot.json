@@ -1,0 +1,212 @@
+{
+  "schema_version": "1.0.0",
+  "doc_id": "doc-demo-001",
+  "doc_name": "I-101_精装平面布置图.dwg",
+  "snapshot_mode": "full",
+  "profile_id": "default-interior-cn",
+  "metadata": {
+    "unit": "mm",
+    "host_name": "AutoCAD 2024",
+    "host_version": "24.3",
+    "tangent_version": null,
+    "missing_fonts": ["hztxt.shx"]
+  },
+  "layers": [
+    {
+      "name": "I-WALL",
+      "color_index": 7,
+      "linetype": "Continuous",
+      "is_locked": false,
+      "is_frozen": false,
+      "is_off": false,
+      "is_plottable": true
+    },
+    {
+      "name": "0",
+      "color_index": 7,
+      "linetype": "Continuous",
+      "is_locked": false,
+      "is_frozen": false,
+      "is_off": false,
+      "is_plottable": true
+    }
+  ],
+  "sheets": [
+    {
+      "sheet_id": "Model:S-01",
+      "layout_name": "Model",
+      "drawing_no": "I-101",
+      "drawing_title": "一层平面布置图",
+      "scale_text": "1:50",
+      "scale_factor": 50.0,
+      "discipline": "interior",
+      "title_block_uid": "doc-demo-001:Model:1001",
+      "bbox": [0.0, 0.0, 42000.0, 29700.0]
+    },
+    {
+      "sheet_id": "Model:S-02",
+      "layout_name": "Model",
+      "drawing_no": "I-101",
+      "drawing_title": "重复图号测试图框",
+      "scale_text": "1:50",
+      "scale_factor": 50.0,
+      "discipline": "interior",
+      "title_block_uid": "doc-demo-001:Model:1002",
+      "bbox": [45000.0, 0.0, 87000.0, 29700.0]
+    }
+  ],
+  "entities": [
+    {
+      "uid": "doc-demo-001:Model:1001",
+      "handle": "1001",
+      "layout_name": "Model",
+      "entity_type": "block_ref",
+      "semantic_role": "title_block",
+      "layer": "I-TITLE",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [0.0, 0.0, 42000.0, 29700.0],
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-1001"
+    },
+    {
+      "uid": "doc-demo-001:Model:1002",
+      "handle": "1002",
+      "layout_name": "Model",
+      "entity_type": "block_ref",
+      "semantic_role": "title_block",
+      "layer": "I-TITLE",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [45000.0, 0.0, 87000.0, 29700.0],
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-1002"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A01",
+      "handle": "2A01",
+      "layout_name": "Model",
+      "entity_type": "line",
+      "semantic_role": "unclassified",
+      "layer": "I-WALL",
+      "color_index": 1,
+      "linetype": "ByLayer",
+      "z_min": 1200.0,
+      "z_max": 1200.0,
+      "bbox": [1000.0, 1000.0, 5000.0, 1000.0],
+      "geometry": {
+        "points": [[1000.0, 1000.0], [5000.0, 1000.0]],
+        "length": 4000.0
+      },
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-2a01"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A02",
+      "handle": "2A02",
+      "layout_name": "Model",
+      "entity_type": "line",
+      "semantic_role": "unclassified",
+      "layer": "I-WALL",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [2000.0, 2000.0, 2000.02, 2000.0],
+      "geometry": {
+        "points": [[2000.0, 2000.0], [2000.02, 2000.0]],
+        "length": 0.02
+      },
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-2a02"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A03",
+      "handle": "2A03",
+      "layout_name": "Model",
+      "entity_type": "dimension",
+      "semantic_role": "unclassified",
+      "layer": "0",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [1000.0, 3000.0, 3400.0, 3200.0],
+      "dim_info": {
+        "measured_value": 2400.0,
+        "override_text": "2500",
+        "dim_style": "ISO-25",
+        "dim_scale": 50.0,
+        "is_associative": true
+      },
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-2a03"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A04",
+      "handle": "2A04",
+      "layout_name": "Model",
+      "entity_type": "polyline",
+      "semantic_role": "unclassified",
+      "layer": "0",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [4000.0, 4000.0, 8000.0, 7000.0],
+      "geometry": {
+        "points": [[4000.0, 4000.0], [8000.0, 4000.0], [8000.0, 7000.0], [4000.0, 7000.0], [4004.0, 4000.0]],
+        "closed": false
+      },
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-2a04"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A05",
+      "handle": "2A05",
+      "layout_name": "Model",
+      "entity_type": "block_ref",
+      "semantic_role": "unclassified",
+      "layer": "0",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 0.0,
+      "z_max": 0.0,
+      "bbox": [9000.0, 5000.0, 9400.0, 5400.0],
+      "block_info": {
+        "block_name": "室内大样索引",
+        "effective_name": "室内大样索引",
+        "attributes": {
+          "CALLOUT": "1/I-309"
+        },
+        "block_path": []
+      },
+      "is_readonly_xref": false,
+      "geometry_hash": "hash-2a05"
+    },
+    {
+      "uid": "doc-demo-001:Model:2A06",
+      "handle": "2A06",
+      "layout_name": "Model",
+      "entity_type": "line",
+      "semantic_role": "unclassified",
+      "layer": "I-WALL",
+      "color_index": 256,
+      "linetype": "ByLayer",
+      "z_min": 500.0,
+      "z_max": 500.0,
+      "bbox": [10000.0, 5000.0, 12000.0, 5000.0],
+      "geometry": {
+        "points": [[10000.0, 5000.0], [12000.0, 5000.0]],
+        "length": 2000.0
+      },
+      "is_readonly_xref": true,
+      "xref_source_path": "XREF_ARCH_BASE.dwg",
+      "geometry_hash": "hash-2a06"
+    }
+  ]
+}

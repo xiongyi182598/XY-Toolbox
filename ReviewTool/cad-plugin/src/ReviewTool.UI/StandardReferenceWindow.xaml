@@ -1,0 +1,73 @@
+<Window x:Class="ReviewTool.UI.StandardReferenceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="规范条文溯源与多源检索"
+        Width="660"
+        Height="580"
+        MinWidth="520"
+        MinHeight="420"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResize"
+        Background="#F7F8FA"
+        FontFamily="Microsoft YaHei UI">
+  <Grid Margin="14">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <!-- 顶部一体化多源检索栏 -->
+    <Grid Grid.Row="0" Margin="0,0,0,8">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="QuickSearchBox" Grid.Column="0" Height="28" Padding="8,3" VerticalContentAlignment="Center"
+               Margin="0,0,6,0" KeyDown="OnQuickSearchKeyDown"
+               ToolTip="输入标准号或名称即时核验（如 GB 50222-2017、GB 50016、GB 8624-2012）" />
+      <Button x:Name="QuickSearchBtn" Grid.Column="1" Content="多源核验" Height="28" Padding="12,0" Margin="0,0,6,0"
+              Background="#165DFF" Foreground="White" BorderThickness="0" Click="OnQuickSearchClick" />
+      <Button x:Name="ViewCacheBtn" Grid.Column="2" Content="离线缓存" Height="28" Padding="10,0"
+              ToolTip="查看已缓存的规范及状态/实施日期" Click="OnViewCacheClick" />
+    </Grid>
+
+    <Border Grid.Row="1" Background="White" BorderBrush="#E5E6EB" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,0,0,8">
+      <StackPanel>
+        <TextBlock x:Name="TitleText" FontSize="14" FontWeight="Bold" Foreground="#1F2329" TextWrapping="Wrap" />
+        <TextBlock x:Name="StatusNoteText" FontSize="11.5" Foreground="#165DFF" Margin="0,4,0,0" TextWrapping="Wrap" />
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Row="2" Background="#F2F3F5" CornerRadius="4" Padding="8" Margin="0,0,0,8">
+      <TextBlock x:Name="ContextText" FontSize="11.5" Foreground="#4E5969" TextWrapping="Wrap" />
+    </Border>
+
+    <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" Background="White" BorderBrush="#E5E6EB" BorderThickness="1">
+      <StackPanel Margin="12">
+        <TextBlock Text="规范条文与控制要求" FontSize="12" FontWeight="SemiBold" Foreground="#1F2329" />
+        <TextBlock x:Name="ClauseText" FontSize="12" Foreground="#1F2329" Margin="0,6,0,12" TextWrapping="Wrap" LineHeight="20" />
+        <TextBlock Text="关联专业与衔接规范" FontSize="12" FontWeight="SemiBold" Foreground="#1F2329" />
+        <TextBlock x:Name="RelatedText" FontSize="11.5" Foreground="#4E5969" Margin="0,6,0,8" TextWrapping="Wrap" LineHeight="19" />
+        <TextBlock x:Name="LocalPdfHintText" FontSize="11" Foreground="#86909C" Margin="0,6,0,0" TextWrapping="Wrap" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <WrapPanel Grid.Row="4" Orientation="Horizontal" Margin="0,10,0,0">
+      <Button x:Name="OpenStdBtn" Content="🌐 在线阅读（真实源直达）" Height="30" Padding="12,0"
+              Background="#165DFF" Foreground="White" BorderThickness="0" Margin="0,0,8,4" Click="OnOpenStdClick" />
+      <Button x:Name="OpenLocalPdfBtn" Content="📂 下载 / 打开本地PDF" Height="30" Padding="12,0"
+              Margin="0,0,8,4" Click="OnOpenLocalPdfClick" />
+      <Button x:Name="DownloadCacheBtn" Content="⬇ 一键下载到本地" Height="30" Padding="12,0"
+              Margin="0,0,8,4" Click="OnDownloadToLocalClick" />
+      <Button x:Name="SearchWebBtn" Content="🔍 政府网/全网搜索" Height="30" Padding="10,0"
+              Margin="0,0,8,4" Click="OnSearchWebClick" />
+      <Button x:Name="BindDirBtn" Content="设置本地规范库目录" Height="30" Padding="10,0"
+              Margin="0,0,8,4" Click="OnBindLocalDirClick" />
+      <Button Content="关闭" Height="30" Padding="12,0" Margin="0,0,0,4" Click="OnCloseClick" />
+    </WrapPanel>
+  </Grid>
+</Window>

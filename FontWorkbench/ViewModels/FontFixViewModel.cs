@@ -52,10 +52,17 @@ namespace FontWorkbench.ViewModels
 
         private string _searchKeyword = "";
         private bool _onlyShowIssues = true;
+        private bool _onlyShowUsed = false;
+        private bool _onlyShowFixed = false;
         private bool _selectAll = true;
         private bool _updateAcadFmp = true;
         private bool _cleanMTextOverrides = true;
         private bool _autoRegen = true;
+
+        private string _batchBigFont = "";
+        private string _batchWesternFont = "";
+        private string _batchTextHeightText = "";
+        private string _batchWidthFactorText = "";
 
         private string _summaryText = "";
         private string _recommendationText = "";
@@ -107,7 +114,97 @@ namespace FontWorkbench.ViewModels
                 {
                     _onlyShowIssues = value;
                     OnPropertyChanged("OnlyShowIssues");
+                    if (value && _onlyShowFixed)
+                    {
+                        _onlyShowFixed = false;
+                        OnPropertyChanged("OnlyShowFixed");
+                    }
                     if (_filteredView != null) _filteredView.Refresh();
+                }
+            }
+        }
+
+        public bool OnlyShowUsed
+        {
+            get { return _onlyShowUsed; }
+            set
+            {
+                if (_onlyShowUsed != value)
+                {
+                    _onlyShowUsed = value;
+                    OnPropertyChanged("OnlyShowUsed");
+                    if (_filteredView != null) _filteredView.Refresh();
+                }
+            }
+        }
+
+        public bool OnlyShowFixed
+        {
+            get { return _onlyShowFixed; }
+            set
+            {
+                if (_onlyShowFixed != value)
+                {
+                    _onlyShowFixed = value;
+                    OnPropertyChanged("OnlyShowFixed");
+                    if (value && _onlyShowIssues)
+                    {
+                        _onlyShowIssues = false;
+                        OnPropertyChanged("OnlyShowIssues");
+                    }
+                    if (_filteredView != null) _filteredView.Refresh();
+                }
+            }
+        }
+
+        public string BatchBigFont
+        {
+            get { return _batchBigFont; }
+            set
+            {
+                if (_batchBigFont != value)
+                {
+                    _batchBigFont = value;
+                    OnPropertyChanged("BatchBigFont");
+                }
+            }
+        }
+
+        public string BatchWesternFont
+        {
+            get { return _batchWesternFont; }
+            set
+            {
+                if (_batchWesternFont != value)
+                {
+                    _batchWesternFont = value;
+                    OnPropertyChanged("BatchWesternFont");
+                }
+            }
+        }
+
+        public string BatchTextHeightText
+        {
+            get { return _batchTextHeightText; }
+            set
+            {
+                if (_batchTextHeightText != value)
+                {
+                    _batchTextHeightText = value;
+                    OnPropertyChanged("BatchTextHeightText");
+                }
+            }
+        }
+
+        public string BatchWidthFactorText
+        {
+            get { return _batchWidthFactorText; }
+            set
+            {
+                if (_batchWidthFactorText != value)
+                {
+                    _batchWidthFactorText = value;
+                    OnPropertyChanged("BatchWidthFactorText");
                 }
             }
         }
@@ -194,6 +291,7 @@ namespace FontWorkbench.ViewModels
         public ICommand QuickFixAllCommand { get; private set; }
         public ICommand FixSelectedCommand { get; private set; }
         public ICommand RescanCommand { get; private set; }
+        public ICommand ApplyBatchSettingsCommand { get; private set; }
 
         public event Action RequestClose;
 
@@ -216,6 +314,7 @@ namespace FontWorkbench.ViewModels
             QuickFixAllCommand = new FontRelayCommand(OnQuickFixAll);
             FixSelectedCommand = new FontRelayCommand(OnFixSelected);
             RescanCommand = new FontRelayCommand(OnRescan);
+            ApplyBatchSettingsCommand = new FontRelayCommand(OnApplyBatchSettings);
 
             RunDiagnosis();
         }
@@ -231,6 +330,15 @@ namespace FontWorkbench.ViewModels
             OnPropertyChanged("AvailableBigFonts");
             OnPropertyChanged("AvailableWesternFonts");
             OnPropertyChanged("AvailableTtfFonts");
+
+            if (string.IsNullOrEmpty(_batchBigFont))
+            {
+                BatchBigFont = result.RecommendedBigFont;
+            }
+            if (string.IsNullOrEmpty(_batchWesternFont))
+            {
+                BatchWesternFont = result.RecommendedWesternFont;
+            }
 
             _items.Clear();
             int issueCount = 0;
@@ -266,17 +374,57 @@ namespace FontWorkbench.ViewModels
                 return false;
             }
 
+            if (_onlyShowFixed && !item.IsPreviouslyFixed)
+            {
+                return false;
+            }
+
+            if (_onlyShowUsed && item.AffectedEntityCount <= 0)
+            {
+                return false;
+            }
+
             if (!string.IsNullOrEmpty(_searchKeyword))
             {
                 string kw = _searchKeyword.Trim();
                 bool matchName = item.StyleName != null && item.StyleName.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0;
                 bool matchFont = (item.OriginalPrimaryFont != null && item.OriginalPrimaryFont.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) ||
                                  (item.OriginalBigFont != null && item.OriginalBigFont.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                                 (item.OriginalTtfFace != null && item.OriginalTtfFace.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0);
+                                 (item.OriginalTtfFace != null && item.OriginalTtfFace.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                 (item.OriginalHistorySummary != null && item.OriginalHistorySummary.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0);
                 if (!matchName && !matchFont) return false;
             }
 
             return true;
+        }
+
+        private void OnApplyBatchSettings()
+        {
+            if (_filteredView == null) return;
+            int count = 0;
+            foreach (var obj in _filteredView)
+            {
+                FontIssueItem item = obj as FontIssueItem;
+                if (item != null && item.IsSelected)
+                {
+                    if (!string.IsNullOrEmpty(_batchBigFont))
+                    {
+                        item.TargetBigFont = _batchBigFont;
+                    }
+                    if (!string.IsNullOrEmpty(_batchWesternFont))
+                    {
+                        item.TargetPrimaryFont = _batchWesternFont;
+                    }
+                    item.TargetTextHeightText = _batchTextHeightText ?? "";
+                    item.TargetWidthFactorText = _batchWidthFactorText ?? "";
+                    count++;
+                }
+            }
+
+            if (count == 0)
+            {
+                MessageBox.Show("当前列表中没有已勾选的样式，请先勾选后再批量指定！", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
         }
 
         private void ToggleAllSelection(bool select)

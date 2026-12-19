@@ -1,0 +1,31 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Version>0.1.0</Version>
+    <Authors>ReviewTool Team</Authors>
+    <!-- 支持通过 -p:AcadTargetProfile=ACAD2018|ACAD2019_2024|ACAD2025_PLUS 切换目标系列 -->
+    <AcadTargetProfile Condition="'$(AcadTargetProfile)' == ''">ACAD2019_2024</AcadTargetProfile>
+    <AcadSdkDir Condition="'$(AcadSdkDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2024</AcadSdkDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AcadTargetProfile)' == 'ACAD2018'">
+    <AcadHostTargetFramework>net47</AcadHostTargetFramework>
+    <DefineConstants>$(DefineConstants);ACAD_LEGACY</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AcadTargetProfile)' == 'ACAD2019_2024'">
+    <AcadHostTargetFramework>net48</AcadHostTargetFramework>
+    <DefineConstants>$(DefineConstants);ACAD_NETFX</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AcadTargetProfile)' == 'ACAD2025_PLUS'">
+    <AcadHostTargetFramework>net8.0-windows</AcadHostTargetFramework>
+    <DefineConstants>$(DefineConstants);ACAD_NET8</DefineConstants>
+  </PropertyGroup>
+
+  <!-- 在未预装 .NET Framework Reference Assemblies 的纯 .NET 8 SDK 环境中自动补齐引用包 -->
+  <ItemGroup Condition="$(TargetFramework.StartsWith('net4'))">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
+  </ItemGroup>
+</Project>

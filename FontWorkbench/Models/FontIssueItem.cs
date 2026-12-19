@@ -20,6 +20,8 @@ namespace FontWorkbench.Models
         private string _targetPrimaryFont;
         private string _targetBigFont;
         private string _targetTtfFamily;
+        private string _targetTextHeightText = "";
+        private string _targetWidthFactorText = "";
         private string _status = "待处理";
 
         public ObjectId TextStyleId { get; set; }
@@ -36,6 +38,10 @@ namespace FontWorkbench.Models
         public bool IsBigFontMissing { get; set; }
         public bool HasChineseEntities { get; set; }
         public bool IsDependent { get; set; }
+        public bool IsPreviouslyFixed { get; set; }
+        public string OriginalHistorySummary { get; set; }
+        public double CurrentTextSize { get; set; }
+        public double CurrentWidthFactor { get; set; }
         public FontIssueType IssueType { get; set; }
         public string IssueDescription { get; set; }
         public int AffectedEntityCount { get; set; }
@@ -76,6 +82,32 @@ namespace FontWorkbench.Models
                 {
                     _targetTtfFamily = value;
                     OnPropertyChanged("TargetTtfFamily");
+                }
+            }
+        }
+
+        public string TargetTextHeightText
+        {
+            get { return _targetTextHeightText; }
+            set
+            {
+                if (_targetTextHeightText != value)
+                {
+                    _targetTextHeightText = value;
+                    OnPropertyChanged("TargetTextHeightText");
+                }
+            }
+        }
+
+        public string TargetWidthFactorText
+        {
+            get { return _targetWidthFactorText; }
+            set
+            {
+                if (_targetWidthFactorText != value)
+                {
+                    _targetWidthFactorText = value;
+                    OnPropertyChanged("TargetWidthFactorText");
                 }
             }
         }

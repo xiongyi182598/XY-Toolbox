@@ -52,8 +52,37 @@ def normalize_drawing_no(value: str) -> str:
     return re.sub(r"\s+", "", value).upper()
 
 
+_TITLE_PUNCT_RE = re.compile(r"[\s\-_—()（）\[\]【】<>《》:：、,/\\.]")
+_CN_NUM_MAP = str.maketrans("零一二三四五六七八九", "0123456789")
+_FLOOR_CN_RE = re.compile(r"([一二三四五六七八九十]+)\s*层")
+_AUXILIARY_TITLE_RE = re.compile(r"(?:参考图?|示意图?|草图|作废|备用|模板|图例表?|样图说明)", re.IGNORECASE)
+
+
+def _cn_floor_to_f(m: re.Match[str]) -> str:
+    raw = m.group(1)
+    if raw == "十":
+        return "10F"
+    if raw.startswith("十") and len(raw) == 2:
+        return f"1{raw[1].translate(_CN_NUM_MAP)}F"
+    if len(raw) == 1:
+        return f"{raw.translate(_CN_NUM_MAP)}F"
+    return f"{raw.translate(_CN_NUM_MAP)}F"
+
+
 def normalize_title(value: str) -> str:
-    return re.sub(r"[\s\-_—()（）:：]", "", value).upper()
+    s = value.strip()
+    s = _FLOOR_CN_RE.sub(_cn_floor_to_f, s)
+    s = re.sub(r"(\d+)\s*层", r"\1F", s)
+    s = s.replace("负1F", "B1").replace("地下1F", "B1").replace("地下一层", "B1")
+    s = _TITLE_PUNCT_RE.sub("", s)
+    s = s.translate(_CN_NUM_MAP)
+    return s.upper()
+
+
+def is_auxiliary_sheet(sheet: SheetFrame) -> bool:
+    """判断图框是否为参考/示意/备用/图例等非正式出图图幅，用于降低 L1-REF-003 误报。"""
+    title = (sheet.drawing_title or "").strip()
+    return bool(title and _AUXILIARY_TITLE_RE.search(title))
 
 
 def is_cover_sheet(sheet: SheetFrame, sheet_texts: list[DrawingEntity]) -> bool:

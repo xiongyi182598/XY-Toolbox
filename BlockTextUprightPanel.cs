@@ -259,7 +259,9 @@ namespace XY_Toolbox
                 List<string> attrHandles = new List<string>();
                 List<ObjectId> extraIds = new List<ObjectId>();
                 List<ObjectId> mirrorFallbackIds = new List<ObjectId>();
+                List<ObjectId> nestedBlockIds = new List<ObjectId>();
                 int alignedCount = 0;
+                bool doNested = BlockTextUprightConfig.EffectiveNestedBlock && BlockTextUprightConfig.Mode != 3;
 
                 using (doc.LockDocument())
                 using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
@@ -271,6 +273,11 @@ namespace XY_Toolbox
                         BlockReference br = obj as BlockReference;
                         if (br != null)
                         {
+                            if (doNested && BlockTextUprightEngine.HasNestedBlockReferences(tr, br))
+                            {
+                                nestedBlockIds.Add(id);
+                            }
+
                             if (br.AttributeCollection != null && br.AttributeCollection.Count > 0)
                             {
                                 if (BlockTextUprightConfig.Mode == 0 &&
@@ -313,6 +320,11 @@ namespace XY_Toolbox
                 if (extraIds.Count > 0)
                 {
                     BlockTextUprightEngine.CorrectUprightObjectIds(doc, extraIds);
+                }
+
+                if (nestedBlockIds.Count > 0)
+                {
+                    alignedCount += BlockTextUprightEngine.CorrectNestedBlocksUpright(doc, nestedBlockIds, targetRad);
                 }
 
                 if (alignedCount > 0)
@@ -916,7 +928,9 @@ namespace XY_Toolbox
                 List<TextItem> looseTexts = new List<TextItem>();
                 HashSet<ObjectId> seenIds = new HashSet<ObjectId>();
                 List<ObjectId> uniqueBlockIds = new List<ObjectId>();
+                List<ObjectId> nestedParentIds = new List<ObjectId>();
                 List<ObjectId> mleaderIds = new List<ObjectId>();
+                bool doNested = BlockTextUprightConfig.EffectiveNestedBlock && mode != 3;
 
                 foreach (ObjectId id in ids)
                 {
@@ -939,6 +953,10 @@ namespace XY_Toolbox
                         if (br.AttributeCollection == null || br.AttributeCollection.Count == 0)
                         {
                             uniqueBlockIds.Add(id);
+                        }
+                        if (doNested && HasNestedBlockReferences(tr, br))
+                        {
+                            nestedParentIds.Add(id);
                         }
                     }
                 }
@@ -1003,6 +1021,25 @@ namespace XY_Toolbox
                             br.UpgradeOpen();
                             br.RecordGraphicsModified(true);
                             totalFixed += cnt;
+                        }
+                    }
+                }
+
+                // 3. 多层嵌套子块穿透转正（仅在含嵌套 BlockReference 时触发，不影响单层块）
+                if (nestedParentIds.Count > 0)
+                {
+                    BlockTable bt = tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead) as BlockTable;
+                    if (bt != null)
+                    {
+                        Dictionary<string, ObjectId> clonedBtrCache = new Dictionary<string, ObjectId>();
+                        foreach (ObjectId nbrId in nestedParentIds)
+                        {
+                            BlockReference br = tr.GetObject(nbrId, OpenMode.ForRead) as BlockReference;
+                            if (br != null)
+                            {
+                                totalFixed += CorrectNestedBlockUprightRecursive(
+                                    doc.Database, bt, tr, br, Matrix3d.Identity, mode, targetRad, clonedBtrCache, 0);
+                            }
                         }
                     }
                 }
@@ -1311,6 +1348,532 @@ namespace XY_Toolbox
         public static double GetTargetAngleRadForGuard(Document doc)
         {
             return GetTargetAngleRad(doc);
+        }
+
+        public static bool HasNestedBlockReferences(Transaction tr, BlockReference br)
+        {
+            if (tr == null || br == null || br.IsErased) return false;
+            BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+            if (btr == null || btr.IsFromExternalReference || btr.IsLayout) return false;
+            foreach (ObjectId subId in btr)
+            {
+                Entity ent = tr.GetObject(subId, OpenMode.ForRead) as Entity;
+                if (ent is BlockReference && !ent.IsErased) return true;
+            }
+            return false;
+        }
+
+        public static int CorrectNestedBlocksUpright(Document doc, List<ObjectId> ids, double targetRad)
+        {
+            if (doc == null || ids == null || ids.Count == 0) return 0;
+            BlockTextUprightConfig.Load();
+            int mode = BlockTextUprightConfig.Mode;
+            if (mode == 3 || !BlockTextUprightConfig.EffectiveNestedBlock) return 0;
+
+            int totalFixed = 0;
+            using (doc.LockDocument())
+            using (Transaction tr = doc.Database.TransactionManager.StartTransaction())
+            {
+                BlockTable bt = tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead) as BlockTable;
+                if (bt != null)
+                {
+                    Dictionary<string, ObjectId> clonedBtrCache = new Dictionary<string, ObjectId>();
+                    HashSet<ObjectId> seen = new HashSet<ObjectId>();
+                    foreach (ObjectId id in ids)
+                    {
+                        if (id.IsNull || id.IsErased || !seen.Add(id)) continue;
+                        BlockReference br = tr.GetObject(id, OpenMode.ForRead) as BlockReference;
+                        if (br != null && !br.IsErased)
+                        {
+                            totalFixed += CorrectNestedBlockUprightRecursive(
+                                doc.Database, bt, tr, br, Matrix3d.Identity, mode, targetRad, clonedBtrCache, 0);
+                        }
+                    }
+                }
+                tr.Commit();
+            }
+            return totalFixed;
+        }
+
+        private static int CorrectNestedBlockUprightRecursive(
+            Database db,
+            BlockTable bt,
+            Transaction tr,
+            BlockReference br,
+            Matrix3d parentM,
+            int mode,
+            double targetRad,
+            Dictionary<string, ObjectId> clonedBtrCache,
+            int depth)
+        {
+            if (br == null || br.IsErased || depth > 8) return 0;
+
+            Matrix3d curM = parentM * br.BlockTransform;
+            int totalFixed = 0;
+
+            // depth > 0 时处理嵌套子块自身携带的属性文字（位于父块局部空间）
+            if (depth > 0 && br.AttributeCollection != null && br.AttributeCollection.Count > 0)
+            {
+                totalFixed += FixNestedAttributesInParentSpace(db, tr, br, parentM, mode, targetRad);
+            }
+
+            BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+            if (btr == null || btr.IsFromExternalReference || btr.IsLayout) return totalFixed;
+
+            bool hasChildBlocks = false;
+            bool hasDirectTexts = false;
+            foreach (ObjectId subId in btr)
+            {
+                Entity subEnt = tr.GetObject(subId, OpenMode.ForRead) as Entity;
+                if (subEnt == null || subEnt.IsErased) continue;
+                if (subEnt is BlockReference) hasChildBlocks = true;
+                else if (subEnt is DBText || subEnt is MText) hasDirectTexts = true;
+            }
+
+            if (!hasChildBlocks && (depth == 0 || !hasDirectTexts)) return totalFixed;
+
+            // 若块定义被多个实例共用，写时克隆为独立块定义，避免影响图纸中其他同名块
+            ObjectIdCollection refIds = btr.GetBlockReferenceIds(true, false);
+            bool needClone = (refIds != null && refIds.Count > 1);
+            if (needClone)
+            {
+                string cacheKey = btr.ObjectId.Handle.ToString() + "|N|" + FormatMatrixSignature(curM);
+                ObjectId cachedBtrId;
+                if (clonedBtrCache.TryGetValue(cacheKey, out cachedBtrId) && !cachedBtrId.IsNull)
+                {
+                    UnlockLayerIfNeeded(tr, br);
+                    br.UpgradeOpen();
+                    br.BlockTableRecord = cachedBtrId;
+                    br.RecordGraphicsModified(true);
+                    return totalFixed + 1;
+                }
+
+                string newName = GetUniqueBlockNameSafe(bt, CleanBlockBaseName(btr.Name) + "_FZ");
+                BlockTableRecord newBtr = new BlockTableRecord();
+                newBtr.Name = newName;
+                newBtr.Origin = btr.Origin;
+
+                bt.UpgradeOpen();
+                ObjectId newBtrId = bt.Add(newBtr);
+                tr.AddNewlyCreatedDBObject(newBtr, true);
+
+                // 使用 DeepCloneObjects 克隆，完整保留嵌套 BlockReference 的属性集合
+                ObjectIdCollection subIds = new ObjectIdCollection();
+                foreach (ObjectId subId in btr) subIds.Add(subId);
+                IdMapping idMap = new IdMapping();
+                if (subIds.Count > 0)
+                {
+                    db.DeepCloneObjects(subIds, newBtrId, idMap, false);
+                }
+
+                int innerFixed = FixNestedBtrContent(db, bt, tr, newBtr, curM, mode, targetRad, clonedBtrCache, depth);
+                if (innerFixed > 0)
+                {
+                    clonedBtrCache[cacheKey] = newBtrId;
+                    UnlockLayerIfNeeded(tr, br);
+                    br.UpgradeOpen();
+                    br.BlockTableRecord = newBtrId;
+                    br.RecordGraphicsModified(true);
+                    return totalFixed + innerFixed;
+                }
+                else
+                {
+                    newBtr.UpgradeOpen();
+                    newBtr.Erase(true);
+                    return totalFixed;
+                }
+            }
+            else
+            {
+                int innerFixed = FixNestedBtrContent(db, bt, tr, btr, curM, mode, targetRad, clonedBtrCache, depth);
+                if (innerFixed > 0)
+                {
+                    br.UpgradeOpen();
+                    br.RecordGraphicsModified(true);
+                }
+                return totalFixed + innerFixed;
+            }
+        }
+
+        private static int FixNestedBtrContent(
+            Database db,
+            BlockTable bt,
+            Transaction tr,
+            BlockTableRecord btr,
+            Matrix3d curM,
+            int mode,
+            double targetRad,
+            Dictionary<string, ObjectId> clonedBtrCache,
+            int depth)
+        {
+            int fixedCount = 0;
+
+            // depth > 0 时，处理子块内部的普通文字（支持按圆/框中心成组协同旋转）
+            if (depth > 0)
+            {
+                bool isMirrored = IsMatrixMirrored(curM);
+                Vector3d desiredWorldDir = new Vector3d(Math.Cos(targetRad), Math.Sin(targetRad), 0.0);
+                Vector3d localDir = desiredWorldDir;
+                try
+                {
+                    Vector3d d = desiredWorldDir.TransformBy(curM.Inverse());
+                    if (d.Length > 1e-6) localDir = d.GetNormal();
+                }
+                catch { }
+                double localTargetRad = NormalizeAngle(Math.Atan2(localDir.Y, localDir.X));
+
+                List<KeyValuePair<Point3d, double>> circleFrames = new List<KeyValuePair<Point3d, double>>();
+                List<TextItem> directTexts = new List<TextItem>();
+
+                foreach (ObjectId subId in btr)
+                {
+                    Entity subEnt = tr.GetObject(subId, OpenMode.ForRead) as Entity;
+                    if (subEnt == null || subEnt.IsErased) continue;
+                    if (subEnt is Circle)
+                    {
+                        Circle c = (Circle)subEnt;
+                        circleFrames.Add(new KeyValuePair<Point3d, double>(c.Center, c.Radius));
+                    }
+                    else if (subEnt is Polyline)
+                    {
+                        Polyline pl = (Polyline)subEnt;
+                        if (pl.Closed)
+                        {
+                            try
+                            {
+                                Extents3d ext = pl.GeometricExtents;
+                                double pw = ext.MaxPoint.X - ext.MinPoint.X;
+                                double ph = ext.MaxPoint.Y - ext.MinPoint.Y;
+                                if (pw > 1e-3 && ph > 1e-3 && Math.Max(pw, ph) / Math.Min(pw, ph) < 1.6)
+                                {
+                                    Point3d pc = new Point3d((ext.MinPoint.X + ext.MaxPoint.X) * 0.5, (ext.MinPoint.Y + ext.MaxPoint.Y) * 0.5, 0.0);
+                                    circleFrames.Add(new KeyValuePair<Point3d, double>(pc, Math.Max(pw, ph) * 0.5));
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    else if (subEnt is DBText || subEnt is MText)
+                    {
+                        TextItem item = CreateTextItem(subEnt);
+                        if (item != null) directTexts.Add(item);
+                    }
+                }
+
+                if (directTexts.Count > 0)
+                {
+                    if (mode != 1 && circleFrames.Count > 0)
+                    {
+                        Dictionary<int, List<TextItem>> circleGroups = new Dictionary<int, List<TextItem>>();
+                        List<TextItem> freeTexts = new List<TextItem>();
+                        for (int i = 0; i < directTexts.Count; i++)
+                        {
+                            TextItem ti = directTexts[i];
+                            int bestIdx = -1;
+                            double bestDist = double.MaxValue;
+                            for (int cIdx = 0; cIdx < circleFrames.Count; cIdx++)
+                            {
+                                double d = ti.Center.DistanceTo(circleFrames[cIdx].Key);
+                                if (d <= circleFrames[cIdx].Value * 1.15 && d < bestDist)
+                                {
+                                    bestDist = d;
+                                    bestIdx = cIdx;
+                                }
+                            }
+                            if (bestIdx >= 0)
+                            {
+                                List<TextItem> grp;
+                                if (!circleGroups.TryGetValue(bestIdx, out grp))
+                                {
+                                    grp = new List<TextItem>();
+                                    circleGroups[bestIdx] = grp;
+                                }
+                                grp.Add(ti);
+                            }
+                            else
+                            {
+                                freeTexts.Add(ti);
+                            }
+                        }
+
+                        foreach (KeyValuePair<int, List<TextItem>> kv in circleGroups)
+                        {
+                            fixedCount += RotateTextGroup(tr, kv.Value, circleFrames[kv.Key].Key, localTargetRad, mode, false, isMirrored);
+                        }
+                        if (freeTexts.Count > 0)
+                        {
+                            fixedCount += ProcessTextItemList(tr, freeTexts, mode, localTargetRad, Matrix3d.Identity, isMirrored);
+                        }
+                    }
+                    else
+                    {
+                        fixedCount += ProcessTextItemList(tr, directTexts, mode, localTargetRad, Matrix3d.Identity, isMirrored);
+                    }
+                }
+            }
+
+            // 继续向下递归穿透子块
+            List<ObjectId> childIds = new List<ObjectId>();
+            foreach (ObjectId subId in btr)
+            {
+                Entity subEnt = tr.GetObject(subId, OpenMode.ForRead) as Entity;
+                if (subEnt is BlockReference && !subEnt.IsErased)
+                {
+                    childIds.Add(subId);
+                }
+            }
+            for (int i = 0; i < childIds.Count; i++)
+            {
+                BlockReference childBr = tr.GetObject(childIds[i], OpenMode.ForRead) as BlockReference;
+                if (childBr != null)
+                {
+                    fixedCount += CorrectNestedBlockUprightRecursive(
+                        db, bt, tr, childBr, curM, mode, targetRad, clonedBtrCache, depth + 1);
+                }
+            }
+
+            return fixedCount;
+        }
+
+        private static int FixNestedAttributesInParentSpace(
+            Database db,
+            Transaction tr,
+            BlockReference br,
+            Matrix3d parentM,
+            int mode,
+            double targetRad)
+        {
+            bool parentMirrored = IsMatrixMirrored(parentM);
+            Vector3d desiredWorldDir = new Vector3d(Math.Cos(targetRad), Math.Sin(targetRad), 0.0);
+            Vector3d desiredWorldUp = new Vector3d(-Math.Sin(targetRad), Math.Cos(targetRad), 0.0);
+            Vector3d localDir = desiredWorldDir;
+            Vector3d localUp = desiredWorldUp;
+            try
+            {
+                Matrix3d invParent = parentM.Inverse();
+                Vector3d d = desiredWorldDir.TransformBy(invParent);
+                if (d.Length > 1e-6) localDir = d.GetNormal();
+                Vector3d u = desiredWorldUp.TransformBy(invParent);
+                if (u.Length > 1e-6) localUp = u.GetNormal();
+            }
+            catch { }
+            double localTargetRad = NormalizeAngle(Math.Atan2(localDir.Y, localDir.X));
+
+            int fixedCount = 0;
+
+            // 1. 先消除/对齐属性自身镜像标志（保持包围盒中心不变）
+            List<TextItem> attItems = new List<TextItem>();
+            foreach (ObjectId attId in br.AttributeCollection)
+            {
+                AttributeReference att = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                if (att == null || att.IsErased || att.Invisible) continue;
+
+                bool needMirrorFix = (att.IsMirroredInX != false) || (att.IsMirroredInY != parentMirrored) || (att.Normal.Z < 0);
+                if (needMirrorFix)
+                {
+                    Point3d c0 = GetVisualCenterLocal(att);
+                    UnlockLayerIfNeeded(tr, att);
+                    att.UpgradeOpen();
+                    if (att.Normal.Z < 0) att.Normal = Vector3d.ZAxis;
+                    att.IsMirroredInX = false;
+                    att.IsMirroredInY = parentMirrored;
+                    try { att.AdjustAlignment(db); } catch { }
+                    Point3d c1 = GetVisualCenterLocal(att);
+                    Vector3d shift = c0 - c1;
+                    if (shift.Length > 1e-4)
+                    {
+                        att.TransformBy(Matrix3d.Displacement(shift));
+                    }
+                    fixedCount++;
+                }
+
+                TextItem item = CreateTextItem(att);
+                if (item != null) attItems.Add(item);
+            }
+
+            if (attItems.Count == 0) return fixedCount;
+
+            // 2. 提取嵌套块定义中的圆框（变换到父块局部空间）与 ATTDEF 局部 Y
+            BlockTableRecord btr = tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) as BlockTableRecord;
+            if (btr == null || btr.IsFromExternalReference || btr.IsLayout)
+            {
+                return fixedCount + ProcessTextItemList(tr, attItems, mode, localTargetRad, Matrix3d.Identity, true);
+            }
+
+            Matrix3d brTf = br.BlockTransform;
+            double scaleMax = Math.Max(Math.Abs(br.ScaleFactors.X), Math.Abs(br.ScaleFactors.Y));
+            if (scaleMax < 1e-6) scaleMax = 1.0;
+
+            List<KeyValuePair<Point3d, double>> parentCircles = new List<KeyValuePair<Point3d, double>>();
+            List<KeyValuePair<Point3d, double>> localCircles = new List<KeyValuePair<Point3d, double>>();
+            List<KeyValuePair<string, Point3d>> attDefs = new List<KeyValuePair<string, Point3d>>();
+
+            foreach (ObjectId subId in btr)
+            {
+                Entity subEnt = tr.GetObject(subId, OpenMode.ForRead) as Entity;
+                if (subEnt == null || subEnt.IsErased) continue;
+                if (subEnt is Circle)
+                {
+                    Circle c = (Circle)subEnt;
+                    localCircles.Add(new KeyValuePair<Point3d, double>(c.Center, c.Radius));
+                    parentCircles.Add(new KeyValuePair<Point3d, double>(c.Center.TransformBy(brTf), c.Radius * scaleMax));
+                }
+                else if (subEnt is Polyline)
+                {
+                    Polyline pl = (Polyline)subEnt;
+                    if (pl.Closed)
+                    {
+                        try
+                        {
+                            Extents3d ext = pl.GeometricExtents;
+                            double pw = ext.MaxPoint.X - ext.MinPoint.X;
+                            double ph = ext.MaxPoint.Y - ext.MinPoint.Y;
+                            if (pw > 1e-3 && ph > 1e-3 && Math.Max(pw, ph) / Math.Min(pw, ph) < 1.6)
+                            {
+                                Point3d lc = new Point3d((ext.MinPoint.X + ext.MaxPoint.X) * 0.5, (ext.MinPoint.Y + ext.MaxPoint.Y) * 0.5, 0.0);
+                                double lr = Math.Max(pw, ph) * 0.5;
+                                localCircles.Add(new KeyValuePair<Point3d, double>(lc, lr));
+                                parentCircles.Add(new KeyValuePair<Point3d, double>(lc.TransformBy(brTf), lr * scaleMax));
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                else if (subEnt is AttributeDefinition)
+                {
+                    AttributeDefinition ad = (AttributeDefinition)subEnt;
+                    Point3d adPt = (ad.Justify != AttachmentPoint.BaseLeft) ? ad.AlignmentPoint : ad.Position;
+                    attDefs.Add(new KeyValuePair<string, Point3d>(ad.Tag.ToUpperInvariant(), adPt));
+                }
+            }
+
+            if (mode == 1 || parentCircles.Count == 0)
+            {
+                return fixedCount + ProcessTextItemList(tr, attItems, mode, localTargetRad, Matrix3d.Identity, true);
+            }
+
+            // 3. 按所属圆框分组协同旋转，并校验圆内上下顺序
+            Dictionary<int, List<TextItem>> circleGroups = new Dictionary<int, List<TextItem>>();
+            List<TextItem> freeItems = new List<TextItem>();
+            for (int i = 0; i < attItems.Count; i++)
+            {
+                TextItem ti = attItems[i];
+                int bestIdx = -1;
+                double bestDist = double.MaxValue;
+                for (int cIdx = 0; cIdx < parentCircles.Count; cIdx++)
+                {
+                    double d = ti.Center.DistanceTo(parentCircles[cIdx].Key);
+                    if (d <= parentCircles[cIdx].Value * 1.15 && d < bestDist)
+                    {
+                        bestDist = d;
+                        bestIdx = cIdx;
+                    }
+                }
+                if (bestIdx >= 0)
+                {
+                    List<TextItem> grp;
+                    if (!circleGroups.TryGetValue(bestIdx, out grp))
+                    {
+                        grp = new List<TextItem>();
+                        circleGroups[bestIdx] = grp;
+                    }
+                    grp.Add(ti);
+                }
+                else
+                {
+                    freeItems.Add(ti);
+                }
+            }
+
+            foreach (KeyValuePair<int, List<TextItem>> kv in circleGroups)
+            {
+                Point3d pCircleCenter = parentCircles[kv.Key].Key;
+                Point3d lCircleCenter = localCircles[kv.Key].Key;
+                double lCircleR = localCircles[kv.Key].Value;
+                List<TextItem> grp = kv.Value;
+
+                fixedCount += RotateTextGroup(tr, grp, pCircleCenter, localTargetRad, mode, false, true);
+
+                // 校验旋转后圆内属性上下顺序是否与设计态倒置
+                if (attDefs.Count > 0)
+                {
+                    Dictionary<string, double> defYs = new Dictionary<string, double>();
+                    for (int k = 0; k < attDefs.Count; k++)
+                    {
+                        if (attDefs[k].Value.DistanceTo(lCircleCenter) <= lCircleR * 1.15 && !defYs.ContainsKey(attDefs[k].Key))
+                        {
+                            defYs[attDefs[k].Key] = attDefs[k].Value.Y;
+                        }
+                    }
+
+                    bool inverted = false;
+                    if (grp.Count >= 2)
+                    {
+                        for (int i = 0; i < grp.Count && !inverted; i++)
+                        {
+                            AttributeReference a1 = tr.GetObject(grp[i].Id, OpenMode.ForRead) as AttributeReference;
+                            double dy1;
+                            if (a1 == null || !defYs.TryGetValue(a1.Tag.ToUpperInvariant(), out dy1)) continue;
+                            double wy1 = (GetVisualCenterLocal(a1) - pCircleCenter).DotProduct(localUp);
+                            for (int j = 0; j < grp.Count; j++)
+                            {
+                                if (i == j) continue;
+                                AttributeReference a2 = tr.GetObject(grp[j].Id, OpenMode.ForRead) as AttributeReference;
+                                double dy2;
+                                if (a2 == null || !defYs.TryGetValue(a2.Tag.ToUpperInvariant(), out dy2)) continue;
+                                if (dy1 - dy2 > 0.1)
+                                {
+                                    double wy2 = (GetVisualCenterLocal(a2) - pCircleCenter).DotProduct(localUp);
+                                    if (wy1 - wy2 < -0.1)
+                                    {
+                                        inverted = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (grp.Count == 1)
+                    {
+                        AttributeReference a1 = tr.GetObject(grp[0].Id, OpenMode.ForRead) as AttributeReference;
+                        double dy1;
+                        if (a1 != null && defYs.TryGetValue(a1.Tag.ToUpperInvariant(), out dy1))
+                        {
+                            double wy1 = (GetVisualCenterLocal(a1) - pCircleCenter).DotProduct(localUp);
+                            if ((dy1 - lCircleCenter.Y > 0.1 && wy1 < -0.1) || (dy1 - lCircleCenter.Y < -0.1 && wy1 > 0.1))
+                            {
+                                inverted = true;
+                            }
+                        }
+                    }
+
+                    if (inverted)
+                    {
+                        for (int i = 0; i < grp.Count; i++)
+                        {
+                            AttributeReference a = tr.GetObject(grp[i].Id, OpenMode.ForRead) as AttributeReference;
+                            if (a == null) continue;
+                            Point3d c = GetVisualCenterLocal(a);
+                            double proj = (c - pCircleCenter).DotProduct(localUp);
+                            Vector3d mv = -localUp * (2.0 * proj);
+                            if (mv.Length > 1e-4)
+                            {
+                                UnlockLayerIfNeeded(tr, a);
+                                a.UpgradeOpen();
+                                a.TransformBy(Matrix3d.Displacement(mv));
+                                fixedCount++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (freeItems.Count > 0)
+            {
+                fixedCount += ProcessTextItemList(tr, freeItems, mode, localTargetRad, Matrix3d.Identity, true);
+            }
+
+            return fixedCount;
         }
 
         [LispFunction("xy:rotate-whole-block-by-frame")]
@@ -2305,14 +2868,13 @@ namespace XY_Toolbox
                 ObjectId newBtrId = bt.Add(newBtr);
                 tr.AddNewlyCreatedDBObject(newBtr, true);
 
-                foreach (ObjectId subId in btr)
+                // 使用 DeepCloneObjects 克隆，完整保留嵌套 BlockReference 的属性集合
+                ObjectIdCollection subIds = new ObjectIdCollection();
+                foreach (ObjectId subId in btr) subIds.Add(subId);
+                IdMapping idMap = new IdMapping();
+                if (subIds.Count > 0)
                 {
-                    Entity subEnt = tr.GetObject(subId, OpenMode.ForRead) as Entity;
-                    if (subEnt == null || subEnt.IsErased) continue;
-                    Entity cloned = subEnt.Clone() as Entity;
-                    if (cloned == null) continue;
-                    newBtr.AppendEntity(cloned);
-                    tr.AddNewlyCreatedDBObject(cloned, true);
+                    db.DeepCloneObjects(subIds, newBtrId, idMap, false);
                 }
 
                 // 在新块定义内部修正文字与嵌套块

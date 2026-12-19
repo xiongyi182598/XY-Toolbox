@@ -31,6 +31,8 @@ $refs = @(
     "/reference:System.Core.dll",
     "/reference:System.Data.dll",
     "/reference:System.Xml.dll",
+    "/reference:System.Security.dll",
+    "/reference:System.Management.dll",
     "/reference:System.Web.Extensions.dll",
     "/reference:System.IO.Compression.dll",
     "/reference:System.IO.Compression.FileSystem.dll",
@@ -45,6 +47,7 @@ $sources = @(
     "XY_Toolbox.cs",
     "BlockTextUprightPanel.cs",
     "ViewportLayerForm.cs",
+    "UpdateLicenseManager.cs",
     "UpdateService.cs",
     "LayerCompareForm.cs",
     "LayerCompareEngine.cs",
@@ -106,7 +109,11 @@ $sources = @(
     "XrefQuickEditWorkbench\XrefQuickEditService.cs",
     "XrefQuickEditWorkbench\XrefHostFadeService.cs",
     "XrefQuickEditWorkbench\XrefProxyEditEngine.cs",
-    "XrefQuickEditWorkbench\XrefQuickEditFloatingBar.cs"
+    "XrefQuickEditWorkbench\XrefQuickEditFloatingBar.cs",
+    "LinetypeScaleWorkbench\Models\LinetypeScaleModels.cs",
+    "LinetypeScaleWorkbench\Services\LinetypeScaleService.cs",
+    "LinetypeScaleWorkbench\Views\LinetypeScaleDialog.cs",
+    "LinetypeScaleWorkbench\Commands\LinetypeScaleCommands.cs"
 )
 
 $existing = Get-ChildItem -Path "$PSScriptDir\XY_Toolbox_*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^XY_Toolbox_(\d+)$' } | ForEach-Object { [int]$Matches[1] }

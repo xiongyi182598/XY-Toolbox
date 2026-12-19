@@ -3,6 +3,8 @@ import os
 import shutil
 import zipfile
 import json
+import hashlib
+import re
 
 base_dir = os.path.dirname(os.path.abspath(__file__))
 out_dir = os.path.join(base_dir, "发布成果物")
@@ -30,6 +32,22 @@ if os.path.exists(ver_json):
         print("[!] 读取版本号提示:", e)
 
 print(f"[+] 当前发布版本: v{version}")
+
+# 2.1 检查 UpdateService.cs 与 version.json 版本一致性
+update_svc_path = os.path.join(base_dir, "UpdateService.cs")
+if os.path.exists(update_svc_path) and os.path.exists(ver_json):
+    try:
+        with open(ver_json, "r", encoding="utf-8") as f:
+            v_check = json.load(f)
+        with open(update_svc_path, "r", encoding="utf-8") as f:
+            svc_text = f.read()
+        m_ver = re.search(r'CURRENT_VERSION\s*=\s*"([^"]+)"', svc_text)
+        m_code = re.search(r'CURRENT_VERSION_CODE\s*=\s*(\d+)', svc_text)
+        if m_ver and m_code:
+            if m_ver.group(1) != str(v_check.get("version", "")) or int(m_code.group(1)) != int(v_check.get("version_code", 0)):
+                print(f"[!] 版本不一致警告: UpdateService.cs ({m_ver.group(1)}/{m_code.group(1)}) != version.json ({v_check.get('version')}/{v_check.get('version_code')})")
+    except Exception:
+        pass
 
 # 3. 准备目录
 if os.path.exists(out_dir):
@@ -139,6 +157,24 @@ with zipfile.ZipFile(update_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                     rel_f = rel_f + ".upd"
             zf.write(full_f, rel_f)
 print(f"[★] 在线升级补丁包已生成: 发布成果物\\{update_zip_name}")
+
+# 6.1 自动计算补丁包 SHA-256 并写入根目录 version.json，供客户端完整性校验
+if os.path.exists(update_zip_path) and os.path.exists(ver_json):
+    try:
+        sha256_hash = hashlib.sha256()
+        with open(update_zip_path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                sha256_hash.update(chunk)
+        zip_sha = sha256_hash.hexdigest().lower()
+        with open(ver_json, "r", encoding="utf-8") as f:
+            v_out = json.load(f)
+        v_out["sha256"] = zip_sha
+        with open(ver_json, "w", encoding="utf-8") as f:
+            json.dump(v_out, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        print(f"[OK] 已写入补丁包 SHA-256 至 version.json: {zip_sha}")
+    except Exception as e:
+        print(f"[!] 写入 version.json sha256 失败: {e}")
 
 # 7. 清理暂存目录
 try:

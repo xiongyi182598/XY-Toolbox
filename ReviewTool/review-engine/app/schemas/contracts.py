@@ -97,6 +97,8 @@ class SheetFrame(BaseModel):
 
     sheet_id: str
     layout_name: str
+    doc_id: str | None = None
+    doc_name: str | None = None
     drawing_no: str | None = None
     drawing_title: str | None = None
     scale_text: str | None = None
@@ -247,6 +249,8 @@ class ReviewIssue(BaseModel):
     rule_layer: RuleLayer
     discipline: Discipline
     severity: Severity
+    doc_id: str | None = None
+    doc_name: str | None = None
     sheet_id: str | None = None
     title: str
     description: str
@@ -272,15 +276,29 @@ class ReviewSummary(BaseModel):
     autofixable_count: int = Field(ge=0)
 
 
+class CrossFileDocSummary(BaseModel):
+    """跨文件审查中单个 DWG 文件的统计汇总。"""
+
+    doc_id: str
+    doc_name: str
+    sheet_count: int = Field(ge=0)
+    issue_count: int = Field(ge=0)
+    error_count: int = Field(ge=0)
+    warning_count: int = Field(ge=0)
+    info_count: int = Field(ge=0)
+
+
 class ReviewResult(BaseModel):
     """核心审查内核输出契约。"""
 
     schema_version: Literal["1.0.0"] = "1.0.0"
     review_id: str
     doc_id: str
+    review_mode: Literal["single", "cross_file"] = "single"
     profile_id: str | None = None
     elapsed_ms: float = Field(default=0.0, ge=0)
     summary: ReviewSummary
+    doc_summaries: list[CrossFileDocSummary] = Field(default_factory=list)
     issues: list[ReviewIssue] = Field(default_factory=list)
 
 

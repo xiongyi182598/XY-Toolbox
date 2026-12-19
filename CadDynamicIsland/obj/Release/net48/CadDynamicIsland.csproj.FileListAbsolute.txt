@@ -1,0 +1,12 @@
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.csproj.AssemblyReference.cache
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\DynamicIslandWindow.baml
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\DynamicIslandWindow.g.cs
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland_MarkupCompile.cache
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.g.resources
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.GeneratedMSBuildEditorConfig.editorconfig
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.csproj.CoreCompileInputs.cache
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.sourcelink.json
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\bin\Release\net48\CadDynamicIsland.dll
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\bin\Release\net48\CadDynamicIsland.pdb
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.dll
+D:\RuanJian\XY工具箱_纯净独立绿色版\CadDynamicIsland\obj\Release\net48\CadDynamicIsland.pdb

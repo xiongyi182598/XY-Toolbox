@@ -15,7 +15,7 @@ namespace FontWorkbench.Views
 @"<Window xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
         xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
         Title=""🔤 图纸缺失字体诊断与极速修复工作台 (XY-Toolbox)""
-        Width=""960"" Height=""650"" MinWidth=""820"" MinHeight=""520""
+        Width=""1060"" Height=""680"" MinWidth=""900"" MinHeight=""540""
         WindowStartupLocation=""CenterScreen""
         Background=""#1E222A"" Foreground=""#ECEFF4""
         FontFamily=""Segoe UI, Microsoft YaHei, 微软雅黑"" FontSize=""12""
@@ -177,9 +177,10 @@ namespace FontWorkbench.Views
         <Grid.RowDefinitions>
             <RowDefinition Height=""Auto""/> <!-- 0: 顶部标题与状态卡片 -->
             <RowDefinition Height=""Auto""/> <!-- 1: 筛选与检索工具栏 -->
-            <RowDefinition Height=""*""/>    <!-- 2: 数据表格 -->
-            <RowDefinition Height=""Auto""/> <!-- 3: 底部自动化选项 -->
-            <RowDefinition Height=""Auto""/> <!-- 4: 底部操作按钮栏 -->
+            <RowDefinition Height=""Auto""/> <!-- 2: 批量统一指定工具栏 -->
+            <RowDefinition Height=""*""/>    <!-- 3: 数据表格 -->
+            <RowDefinition Height=""Auto""/> <!-- 4: 底部自动化选项 -->
+            <RowDefinition Height=""Auto""/> <!-- 5: 底部操作按钮栏 -->
         </Grid.RowDefinitions>
 
         <!-- 0: 顶部标题与状态卡片 -->
@@ -206,24 +207,66 @@ namespace FontWorkbench.Views
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width=""Auto""/>
                 <ColumnDefinition Width=""Auto""/>
+                <ColumnDefinition Width=""Auto""/>
+                <ColumnDefinition Width=""Auto""/>
                 <ColumnDefinition Width=""*""/>
                 <ColumnDefinition Width=""Auto""/>
             </Grid.ColumnDefinitions>
 
             <CheckBox Grid.Column=""0"" Content=""全选 / 全不选"" IsChecked=""{Binding SelectAll, Mode=TwoWay}""
-                      FontWeight=""SemiBold"" Foreground=""#88C0D0"" VerticalAlignment=""Center"" Margin=""4,0,18,0""/>
+                      FontWeight=""SemiBold"" Foreground=""#88C0D0"" VerticalAlignment=""Center"" Margin=""4,0,16,0""/>
 
-            <CheckBox Grid.Column=""1"" Content=""仅显示存在缺失/异常的样式"" IsChecked=""{Binding OnlyShowIssues, Mode=TwoWay}""
-                      FontWeight=""SemiBold"" Foreground=""#EBCB8B"" VerticalAlignment=""Center"" Margin=""0,0,18,0""/>
+            <CheckBox Grid.Column=""1"" Content=""仅显示缺失/异常"" IsChecked=""{Binding OnlyShowIssues, Mode=TwoWay}""
+                      FontWeight=""SemiBold"" Foreground=""#EBCB8B"" VerticalAlignment=""Center"" Margin=""0,0,16,0""/>
 
-            <StackPanel Grid.Column=""3"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
+            <CheckBox Grid.Column=""2"" Content=""仅显示已使用(图元>0)"" IsChecked=""{Binding OnlyShowUsed, Mode=TwoWay}""
+                      FontWeight=""SemiBold"" Foreground=""#A3BE8C"" VerticalAlignment=""Center"" Margin=""0,0,16,0""/>
+
+            <CheckBox Grid.Column=""3"" Content=""仅显示已修复(可重换)"" IsChecked=""{Binding OnlyShowFixed, Mode=TwoWay}""
+                      FontWeight=""SemiBold"" Foreground=""#B48EAD"" VerticalAlignment=""Center"" Margin=""0,0,16,0""/>
+
+            <StackPanel Grid.Column=""5"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
                 <TextBlock Text=""🔍 搜索样式/字体:"" VerticalAlignment=""Center"" Foreground=""#D8DEE9"" Margin=""0,0,6,0""/>
-                <TextBox Width=""200"" Text=""{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}"" Height=""26""/>
+                <TextBox Width=""180"" Text=""{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}"" Height=""26""/>
             </StackPanel>
         </Grid>
 
-        <!-- 2: 数据表格 -->
-        <DataGrid Grid.Row=""2"" AutoGenerateColumns=""False"" CanUserAddRows=""False""
+        <!-- 2: 批量统一指定工具栏 -->
+        <Border Grid.Row=""2"" Background=""#242933"" BorderBrush=""#3B4252"" BorderThickness=""1"" CornerRadius=""4"" Padding=""10,6"" Margin=""0,0,0,8"">
+            <StackPanel Orientation=""Horizontal"">
+                <TextBlock Text=""🎯 批量统一指定:"" VerticalAlignment=""Center"" FontWeight=""Bold"" Foreground=""#88C0D0"" Margin=""0,0,10,0""/>
+
+                <TextBlock Text=""大字体/TTF:"" VerticalAlignment=""Center"" Foreground=""#D8DEE9"" Margin=""0,0,4,0""/>
+                <ComboBox Width=""150"" Height=""26"" IsEditable=""True""
+                          Text=""{Binding BatchBigFont, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                          ItemsSource=""{Binding AvailableBigFonts}""
+                          Template=""{StaticResource DarkEditableComboBoxTemplate}""
+                          Margin=""0,0,10,0""/>
+
+                <TextBlock Text=""西文:"" VerticalAlignment=""Center"" Foreground=""#D8DEE9"" Margin=""0,0,4,0""/>
+                <ComboBox Width=""125"" Height=""26"" IsEditable=""True""
+                          Text=""{Binding BatchWesternFont, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                          ItemsSource=""{Binding AvailableWesternFonts}""
+                          Template=""{StaticResource DarkEditableComboBoxTemplate}""
+                          Margin=""0,0,10,0""/>
+
+                <TextBlock Text=""字高:"" VerticalAlignment=""Center"" Foreground=""#D8DEE9"" Margin=""0,0,4,0""/>
+                <TextBox Width=""68"" Height=""26"" Text=""{Binding BatchTextHeightText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                         ToolTip=""留空表示保持当前字高不变；输入正数（如 2.5）可统一修改"" Margin=""0,0,10,0""/>
+
+                <TextBlock Text=""宽比:"" VerticalAlignment=""Center"" Foreground=""#D8DEE9"" Margin=""0,0,4,0""/>
+                <TextBox Width=""68"" Height=""26"" Text=""{Binding BatchWidthFactorText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                         ToolTip=""留空表示保持当前宽度因子不变；输入正数（如 0.75 或 0.8）可统一修改"" Margin=""0,0,12,0""/>
+
+                <Button Content=""⬇ 应用到已勾选项"" Command=""{Binding ApplyBatchSettingsCommand}""
+                        Background=""#3B4252"" BorderBrush=""#88C0D0"" Foreground=""#ECEFF4""
+                        FontWeight=""SemiBold"" Padding=""10,4"" Height=""26""/>
+                <TextBlock Text=""(字高/宽比留空=保持当前)"" VerticalAlignment=""Center"" Foreground=""#8FBCBB"" FontSize=""11"" Margin=""8,0,0,0""/>
+            </StackPanel>
+        </Border>
+
+        <!-- 3: 数据表格 -->
+        <DataGrid Grid.Row=""3"" AutoGenerateColumns=""False"" CanUserAddRows=""False""
                   ItemsSource=""{Binding FilteredView}""
                   KeyboardNavigation.DirectionalNavigation=""None""
                   KeyboardNavigation.TabNavigation=""Local""
@@ -293,7 +336,7 @@ namespace FontWorkbench.Views
                 </DataGridTemplateColumn>
 
                 <!-- 替换西文字体 -->
-                <DataGridTemplateColumn Header=""替换西文字体"" Width=""145"">
+                <DataGridTemplateColumn Header=""替换西文字体"" Width=""135"">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <ComboBox IsEditable=""True""
@@ -305,8 +348,30 @@ namespace FontWorkbench.Views
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
+                <!-- 字高 (留空保持当前) -->
+                <DataGridTemplateColumn Header=""字高(空=原值)"" Width=""90"">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBox Text=""{Binding TargetTextHeightText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                                     ToolTip=""留空保持当前字高；输入正数（如 2.5）将同步更新样式及图元字高""
+                                     Height=""24"" Margin=""2,0"" HorizontalContentAlignment=""Center""/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <!-- 宽度因子 (留空保持当前) -->
+                <DataGridTemplateColumn Header=""宽比(空=原值)"" Width=""90"">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBox Text=""{Binding TargetWidthFactorText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}""
+                                     ToolTip=""留空保持当前宽度因子；输入正数（如 0.8）将同步更新样式及图元宽度因子""
+                                     Height=""24"" Margin=""2,0"" HorizontalContentAlignment=""Center""/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
                 <!-- 处理状态 -->
-                <DataGridTextColumn Header=""状态"" Binding=""{Binding Status}"" IsReadOnly=""True"" Width=""65"">
+                <DataGridTextColumn Header=""状态"" Binding=""{Binding Status}"" IsReadOnly=""True"" Width=""85"">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType=""TextBlock"">
                             <Setter Property=""HorizontalAlignment"" Value=""Center""/>
@@ -319,8 +384,8 @@ namespace FontWorkbench.Views
             </DataGrid.Columns>
         </DataGrid>
 
-        <!-- 3: 底部自动化选项 -->
-        <Border Grid.Row=""3"" Background=""#242933"" BorderBrush=""#3B4252"" BorderThickness=""1"" CornerRadius=""4"" Padding=""10,8"" Margin=""0,10,0,10"">
+        <!-- 4: 底部自动化选项 -->
+        <Border Grid.Row=""4"" Background=""#242933"" BorderBrush=""#3B4252"" BorderThickness=""1"" CornerRadius=""4"" Padding=""10,8"" Margin=""0,10,0,10"">
             <StackPanel Orientation=""Horizontal"">
                 <CheckBox Content=""同步写入本机 acad.fmp 映射表 (永久生效，以后打开任何同类图纸自动映射)""
                           IsChecked=""{Binding UpdateAcadFmp, Mode=TwoWay}""
@@ -336,8 +401,8 @@ namespace FontWorkbench.Views
             </StackPanel>
         </Border>
 
-        <!-- 4: 底部操作按钮栏 -->
-        <Grid Grid.Row=""4"">
+        <!-- 5: 底部操作按钮栏 -->
+        <Grid Grid.Row=""5"">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width=""*""/>
                 <ColumnDefinition Width=""Auto""/>

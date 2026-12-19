@@ -30,6 +30,9 @@ class RuleContext:
     snapshot: DrawingSnapshot
     profile: TenantProfile | None = None
     exemptions: dict[tuple[str, str], ExemptionRecord] = field(default_factory=dict)
+    is_cross_file: bool = False
+    sheet_doc_map: dict[str, tuple[str, str]] = field(default_factory=dict)
+    entity_doc_map: dict[str, tuple[str, str]] = field(default_factory=dict)
     layers_by_name: dict[str, LayerInfo] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -115,6 +118,8 @@ class RuleContext:
         code_reference: str | None = None,
         suggestion: str | None = None,
         sheet_id: str | None = None,
+        doc_id: str | None = None,
+        doc_name: str | None = None,
         highlight_bboxes: list[tuple[float, float, float, float]] | None = None,
         source_anchors: list[SourceAnchor] | None = None,
     ) -> ReviewIssue:
@@ -122,6 +127,12 @@ class RuleContext:
         primary = entities[0] if entities else None
         exemption = self.check_exemption(rule_id, primary) if primary is not None else None
         resolved_sheet_id = sheet_id or (primary.sheet_id if primary else None)
+        resolved_doc_id, resolved_doc_name = self._resolve_doc_source(
+            doc_id=doc_id,
+            doc_name=doc_name,
+            sheet_id=resolved_sheet_id,
+            primary=primary,
+        )
         resolved_bboxes = highlight_bboxes if highlight_bboxes is not None else [e.bbox for e in entities]
 
         resolved_anchors = source_anchors
@@ -149,6 +160,8 @@ class RuleContext:
             rule_layer=rule_layer,
             discipline=discipline,
             severity=self.get_severity(rule_id, default_severity),
+            doc_id=resolved_doc_id,
+            doc_name=resolved_doc_name,
             sheet_id=resolved_sheet_id,
             title=title,
             description=description,
@@ -162,6 +175,24 @@ class RuleContext:
             exemption_reason=exemption.reason if exemption else None,
             fix_actions=fix_actions or [],
         )
+
+    def _resolve_doc_source(
+        self,
+        *,
+        doc_id: str | None,
+        doc_name: str | None,
+        sheet_id: str | None,
+        primary: DrawingEntity | None,
+    ) -> tuple[str | None, str | None]:
+        if doc_id is not None:
+            return doc_id, doc_name
+        if sheet_id and sheet_id in self.sheet_doc_map:
+            return self.sheet_doc_map[sheet_id]
+        if primary is not None and primary.uid in self.entity_doc_map:
+            return self.entity_doc_map[primary.uid]
+        if not self.is_cross_file:
+            return self.snapshot.doc_id, self.snapshot.doc_name
+        return None, None
 
 
 class BaseRule(ABC):

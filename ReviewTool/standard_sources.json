@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "cache_dir": "",
+  "known_pdf_urls": {
+    "GB50222-2017": "https://pyso.newswz.cn/upload/202207/202207141825246822.pdf"
+  },
+  "sources": [
+    {
+      "id": "openstd_samr",
+      "name": "国家标准全文公开系统",
+      "priority": 1,
+      "enabled": true,
+      "is_third_party": false,
+      "base_url": "https://openstd.samr.gov.cn",
+      "search_url_template": "https://openstd.samr.gov.cn/bzgk/gb/std_list?p.p2={query}",
+      "detail_url_template": "https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno={id}",
+      "timeout_seconds": 15,
+      "retry_count": 2,
+      "requires_login_for_download": true,
+      "rules": {
+        "item_id_regex": "showInfo\\('([^']+)'\\)",
+        "publish_date_regex": "发布日期\\s*</div>\\s*<div[^>]*>\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "implement_date_regex": "实施日期\\s*</div>\\s*<div[^>]*>\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "status_regex": "(现行|废止|被代替|即将实施)",
+        "pdf_url_regex": "href=[\"']([^\"']+\\.pdf(?:\\?[^\"']*)?)[\"']"
+      }
+    },
+    {
+      "id": "gf_1190119",
+      "name": "中国消防规范网（建研院防火所）",
+      "priority": 2,
+      "enabled": true,
+      "is_third_party": true,
+      "base_url": "https://gf.cabr-fire.com",
+      "search_url_template": "https://gf.cabr-fire.com/search_l.htm?typeid=0&keywords={query}",
+      "detail_url_template": "https://gf.cabr-fire.com/{id}",
+      "timeout_seconds": 15,
+      "retry_count": 2,
+      "requires_login_for_download": false,
+      "rules": {
+        "item_regex": "<a[^>]+href=[\"'](?<href>list-\\d+\\.htm)[\"'][^>]*>(?<text>[\\s\\S]*?)</a>",
+        "obsolete_regex": "(?:已作废|废止|作废)"
+      }
+    },
+    {
+      "id": "tuji8899",
+      "name": "图集规范大全",
+      "priority": 3,
+      "enabled": true,
+      "is_third_party": true,
+      "base_url": "https://www.tuji8899.com",
+      "search_url_template": "https://www.tuji8899.com/gbt/50001-60000.html",
+      "detail_url_template": "",
+      "timeout_seconds": 15,
+      "retry_count": 2,
+      "requires_login_for_download": true,
+      "rules": {
+        "item_regex": "<a[^>]+href=[\"'](?<href>https?://[^\"']*tuji8899\\.com/post/\\d+\\.html)[\"'][^>]*>(?<text>[^<]+)</a>",
+        "pdf_url_regex": "data-url=[\"']([^\"']+\\.pdf(?:\\?[^\"']*)?)[\"']"
+      }
+    }
+  ]
+}

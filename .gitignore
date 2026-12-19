@@ -46,3 +46,14 @@ pm_config.ini
 __pycache__/
 .pytest_cache/
 *.pdb
+
+# C# 构建中间产物
+ReviewTool/cad-plugin/**/bin/
+ReviewTool/cad-plugin/**/obj/
+
+# 历史临时目录与本地规范 PDF 缓存
+b3385/
+d8f39/
+backup_before_pm/
+autoload.lsp.bak_before_reviewtool
+ReviewTool/StandardsCache/*.pdf

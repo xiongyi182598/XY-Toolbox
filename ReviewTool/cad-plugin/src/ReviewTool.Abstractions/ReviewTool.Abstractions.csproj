@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net47;net48;net8.0-windows</TargetFrameworks>
+    <RootNamespace>ReviewTool.Abstractions</RootNamespace>
+    <AssemblyName>ReviewTool.Abstractions</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ReviewTool.Core\ReviewTool.Core.csproj" />
+  </ItemGroup>
+</Project>

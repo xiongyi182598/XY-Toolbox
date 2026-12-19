@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -27,11 +28,16 @@ namespace XY_Toolbox
         public string Title { get; set; }
         public string Changelog { get; set; }
         public string DownloadUrl { get; set; }
+        public string PackageSha256 { get; set; }
         public List<string> MirrorUrls { get; set; }
+        public bool RequireLicense { get; set; }
+        public DateTime ServerUtcNow { get; set; }
 
         public RemoteVersionInfo()
         {
             MirrorUrls = new List<string>();
+            RequireLicense = true;
+            ServerUtcNow = DateTime.UtcNow;
         }
     }
 
@@ -67,7 +73,6 @@ namespace XY_Toolbox
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 /* Tls12 */ | SecurityProtocolType.Tls | SecurityProtocolType.Ssl3;
-                ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, sslPolicyErrors) => true;
             }
             catch { }
         }
@@ -135,12 +140,14 @@ namespace XY_Toolbox
         {
             foreach (string url in VersionEndpoints)
             {
-                string json = HttpGetWithFallback(url);
+                DateTime serverUtcNow;
+                string json = HttpGetWithFallback(url, out serverUtcNow);
                 if (!string.IsNullOrEmpty(json))
                 {
                     RemoteVersionInfo info = ParseVersionJson(json);
                     if (info != null && !string.IsNullOrEmpty(info.Version))
                     {
+                        info.ServerUtcNow = serverUtcNow;
                         return info;
                     }
                 }
@@ -149,10 +156,11 @@ namespace XY_Toolbox
         }
 
         /// <summary>
-        /// 极速带容灾的 HTTP GET 请求，双重测试系统代理与纯直连模式，防止本地代理死锁
+        /// 极速带容灾的 HTTP GET 请求，双重测试系统代理与纯直连模式，防止本地代理死锁，并提取服务端时间防篡改
         /// </summary>
-        private static string HttpGetWithFallback(string url)
+        private static string HttpGetWithFallback(string url, out DateTime serverUtcNow)
         {
+            serverUtcNow = DateTime.UtcNow;
             string fetchUrl = url.Contains("?") ? (url + "&_t=" + DateTime.UtcNow.Ticks) : (url + "?_t=" + DateTime.UtcNow.Ticks);
 
             // 尝试 1：常规请求
@@ -163,9 +171,17 @@ namespace XY_Toolbox
                 req.ReadWriteTimeout = 3000;
                 req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XY_Toolbox_Updater/1.0";
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 {
-                    return reader.ReadToEnd();
+                    DateTime parsedDate;
+                    string dateHeader = resp.Headers["Date"];
+                    if (!string.IsNullOrEmpty(dateHeader) && DateTime.TryParse(dateHeader, out parsedDate))
+                    {
+                        serverUtcNow = parsedDate.ToUniversalTime();
+                    }
+                    using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return reader.ReadToEnd();
+                    }
                 }
             }
             catch { }
@@ -179,9 +195,17 @@ namespace XY_Toolbox
                 req.ReadWriteTimeout = 3000;
                 req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XY_Toolbox_Updater/1.0";
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 {
-                    return reader.ReadToEnd();
+                    DateTime parsedDate;
+                    string dateHeader = resp.Headers["Date"];
+                    if (!string.IsNullOrEmpty(dateHeader) && DateTime.TryParse(dateHeader, out parsedDate))
+                    {
+                        serverUtcNow = parsedDate.ToUniversalTime();
+                    }
+                    using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return reader.ReadToEnd();
+                    }
                 }
             }
             catch { }
@@ -276,6 +300,17 @@ namespace XY_Toolbox
                 Match mUrl = Regex.Match(json, "\"download_url\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
                 if (mUrl.Success) info.DownloadUrl = mUrl.Groups[1].Value.Trim();
 
+                // 提取更新包 SHA-256 校验和（可选，64 位十六进制）
+                Match mSha = Regex.Match(json, "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"", RegexOptions.IgnoreCase);
+                if (mSha.Success) info.PackageSha256 = mSha.Groups[1].Value.Trim().ToLowerInvariant();
+
+                // 提取 require_license（可选，默认 true）
+                Match mReqLic = Regex.Match(json, "\"require_license\"\\s*:\\s*(true|false)", RegexOptions.IgnoreCase);
+                if (mReqLic.Success)
+                {
+                    info.RequireLicense = string.Equals(mReqLic.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+                }
+
                 // 提取 changelog 数组
                 Match mLogs = Regex.Match(json, "\"changelog\"\\s*:\\s*\\[([^\\]]+)\\]", RegexOptions.Singleline | RegexOptions.IgnoreCase);
                 if (mLogs.Success)
@@ -363,7 +398,9 @@ namespace XY_Toolbox
         private TextBox txtChangelog;
         private ProgressBar prgDownload;
         private Label lblStatus;
+        private Label lblAuthStatus;
         private Button btnUpdate;
+        private Button btnManageAuth;
         private Button btnGitHub;
         private Button btnCancel;
         private WebClient _webClient;
@@ -377,7 +414,7 @@ namespace XY_Toolbox
         private void InitializeComponent()
         {
             this.Text = "XY工具箱 · 在线升级服务";
-            this.Size = new Size(520, 430);
+            this.Size = new Size(520, 462);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -453,11 +490,19 @@ namespace XY_Toolbox
             lblStatus.Text = "";
             this.Controls.Add(lblStatus);
 
+            // 4.5 授权状态提示栏
+            lblAuthStatus = new Label();
+            lblAuthStatus.Location = new Point(18, 348);
+            lblAuthStatus.Size = new Size(468, 20);
+            lblAuthStatus.Font = new Font("Microsoft YaHei UI", 8.5F);
+            this.Controls.Add(lblAuthStatus);
+            RefreshAuthStatusLabel();
+
             // 5. 底部操作按钮
             btnUpdate = new Button();
             btnUpdate.Text = "一键在线升级";
-            btnUpdate.Size = new Size(130, 32);
-            btnUpdate.Location = new Point(18, 345);
+            btnUpdate.Size = new Size(118, 32);
+            btnUpdate.Location = new Point(18, 376);
             btnUpdate.BackColor = Color.FromArgb(0, 122, 204);
             btnUpdate.ForeColor = Color.White;
             btnUpdate.FlatStyle = FlatStyle.Flat;
@@ -466,10 +511,27 @@ namespace XY_Toolbox
             btnUpdate.Click += BtnUpdate_Click;
             this.Controls.Add(btnUpdate);
 
+            btnManageAuth = new Button();
+            btnManageAuth.Text = "授权管理";
+            btnManageAuth.Size = new Size(92, 32);
+            btnManageAuth.Location = new Point(146, 376);
+            btnManageAuth.BackColor = Color.FromArgb(52, 60, 76);
+            btnManageAuth.ForeColor = Color.White;
+            btnManageAuth.FlatStyle = FlatStyle.Flat;
+            btnManageAuth.FlatAppearance.BorderSize = 0;
+            btnManageAuth.Cursor = Cursors.Hand;
+            btnManageAuth.Click += (s, e) =>
+            {
+                DateTime utcNow = _info != null ? _info.ServerUtcNow : DateTime.UtcNow;
+                UpdateLicenseManager.ShowManageAuthorizationDialog(this, utcNow);
+                RefreshAuthStatusLabel();
+            };
+            this.Controls.Add(btnManageAuth);
+
             btnGitHub = new Button();
             btnGitHub.Text = "访问 GitHub 页面";
             btnGitHub.Size = new Size(130, 32);
-            btnGitHub.Location = new Point(160, 345);
+            btnGitHub.Location = new Point(248, 376);
             btnGitHub.BackColor = Color.FromArgb(45, 52, 65);
             btnGitHub.ForeColor = Color.White;
             btnGitHub.FlatStyle = FlatStyle.Flat;
@@ -483,8 +545,8 @@ namespace XY_Toolbox
 
             btnCancel = new Button();
             btnCancel.Text = "稍后再说";
-            btnCancel.Size = new Size(90, 32);
-            btnCancel.Location = new Point(396, 345);
+            btnCancel.Size = new Size(96, 32);
+            btnCancel.Location = new Point(390, 376);
             btnCancel.BackColor = Color.FromArgb(40, 45, 55);
             btnCancel.ForeColor = Color.FromArgb(200, 205, 215);
             btnCancel.FlatStyle = FlatStyle.Flat;
@@ -492,6 +554,16 @@ namespace XY_Toolbox
             btnCancel.Cursor = Cursors.Hand;
             btnCancel.Click += (s, e) => this.Close();
             this.Controls.Add(btnCancel);
+        }
+
+        private void RefreshAuthStatusLabel()
+        {
+            if (lblAuthStatus == null) return;
+            DateTime utcNow = _info != null ? _info.ServerUtcNow : DateTime.UtcNow;
+            bool req = _info == null || _info.RequireLicense;
+            bool isAuth;
+            lblAuthStatus.Text = UpdateLicenseManager.GetAuthorizationSummary(utcNow, req, out isAuth);
+            lblAuthStatus.ForeColor = isAuth ? Color.FromArgb(120, 220, 150) : Color.FromArgb(255, 190, 100);
         }
 
         public static string GetToolboxRootDirectory()
@@ -558,6 +630,13 @@ namespace XY_Toolbox
                 MessageBox.Show(this, "未配置更新包下载地址，请直接前往 GitHub Releases 页面下载安装包！", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+
+            if (!UpdateLicenseManager.EnsureUpdateAuthorized(this, _info.ServerUtcNow, _info.RequireLicense))
+            {
+                RefreshAuthStatusLabel();
+                return;
+            }
+            RefreshAuthStatusLabel();
 
             btnUpdate.Enabled = false;
             btnCancel.Enabled = false;
@@ -666,6 +745,25 @@ namespace XY_Toolbox
                         MessageBox.Show(this, "更新包下载失败，可能网络受限。\n您可以点击【访问 GitHub 页面】直接下载离线安装包！", "网络提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }));
                     return;
+                }
+
+                // 1.5 若远程配置了 SHA-256，校验更新包完整性
+                if (!string.IsNullOrEmpty(_info.PackageSha256))
+                {
+                    string actualSha = ComputeFileSha256(zipPath);
+                    if (!string.Equals(actualSha, _info.PackageSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(zipPath); } catch { }
+                        this.Invoke(new Action(() =>
+                        {
+                            prgDownload.Visible = false;
+                            btnUpdate.Enabled = true;
+                            btnCancel.Enabled = true;
+                            lblStatus.Text = "更新包完整性校验失败（SHA-256 不匹配），已取消部署。";
+                            MessageBox.Show(this, "下载的更新包哈希校验不匹配，可能已损坏或被篡改，请重试或前往 GitHub 手动下载。", "安全校验失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }));
+                        return;
+                    }
                 }
 
                 // 2. 解压更新包并执行部署
@@ -913,6 +1011,21 @@ namespace XY_Toolbox
                 }
             }
             catch { }
+        }
+
+        private static string ComputeFileSha256(string filePath)
+        {
+            using (FileStream fs = File.OpenRead(filePath))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(64);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+                return sb.ToString();
+            }
         }
     }
 

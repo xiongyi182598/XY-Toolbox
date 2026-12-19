@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CadDynamicIsland</AssemblyName>
+    <RootNamespace>CadDynamicIsland</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AutoCadDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2024\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2024</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2023\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2023</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2022\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2022</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2021\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2021</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2020\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2020</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2018\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2018</AutoCadDir>
+    <AutoCadDir Condition="'$(AutoCadDir)' == '' and Exists('D:\Program Files\Autodesk\AutoCAD 2024\accoremgd.dll')">D:\Program Files\Autodesk\AutoCAD 2024</AutoCadDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="accoremgd">
+      <HintPath>$(AutoCadDir)\accoremgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="acdbmgd">
+      <HintPath>$(AutoCadDir)\acdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="acmgd">
+      <HintPath>$(AutoCadDir)\acmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AcCui">
+      <HintPath>$(AutoCadDir)\AcCui.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+
+  <Target Name="SyncToDynamicIslandFolder" AfterTargets="Build">
+    <MakeDir Directories="$(MSBuildProjectDirectory)\..\DynamicIsland" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)\..\DynamicIsland\CadDynamicIsland.dll.upd" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)\..\DynamicIsland\CadDynamicIsland.dll" Retries="0" ContinueOnError="true" />
+  </Target>
+
+</Project>

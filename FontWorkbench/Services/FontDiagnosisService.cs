@@ -31,6 +31,7 @@ namespace FontWorkbench.Services
 
     public static class FontDiagnosisService
     {
+        private const string FixHistoryRegApp = "XY_FONTFIX";
         private static HashSet<string> _installedTtfFamilies;
 
         // 常见中文字体优先级候选
@@ -192,8 +193,142 @@ namespace FontWorkbench.Services
             if (string.IsNullOrEmpty(text)) return false;
             for (int i = 0; i < text.Length; i++)
             {
-                if (text[i] >= 0x4e00 && text[i] <= 0x9fa5) return true;
+                char c = text[i];
+                if ((c >= 0x4E00 && c <= 0x9FFF) ||
+                    (c >= 0x3400 && c <= 0x4DBF) ||
+                    (c >= 0x3000 && c <= 0x303F) ||
+                    (c >= 0xFF00 && c <= 0xFFEF))
+                {
+                    return true;
+                }
             }
+            return false;
+        }
+
+        private static void RecordStyleUsage(
+            Dictionary<ObjectId, int> styleCounts,
+            Dictionary<ObjectId, bool> styleHasChinese,
+            ObjectId styleId,
+            string textContent)
+        {
+            if (styleId.IsNull || !styleId.IsValid) return;
+
+            if (!styleCounts.ContainsKey(styleId))
+            {
+                styleCounts[styleId] = 0;
+                styleHasChinese[styleId] = false;
+            }
+            styleCounts[styleId]++;
+
+            if (!string.IsNullOrEmpty(textContent) && ContainsChinese(textContent))
+            {
+                styleHasChinese[styleId] = true;
+            }
+        }
+
+        private static bool TryCleanMTextFontOverride(string contents, out string cleaned)
+        {
+            cleaned = contents;
+            if (string.IsNullOrEmpty(contents)) return false;
+
+            if (contents.IndexOf("\\f", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                cleaned = Regex.Replace(contents, @"\\[fF][^;]*;", "");
+                return !string.Equals(contents, cleaned, StringComparison.Ordinal);
+            }
+            return false;
+        }
+
+        private static bool TryParsePositiveDouble(string text, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrEmpty(text)) return false;
+            string trimmed = text.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return false;
+            if (double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value) && value > 0)
+            {
+                return true;
+            }
+            if (double.TryParse(trimmed, out value) && value > 0)
+            {
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+
+        private static bool ReadFixHistoryXData(TextStyleTableRecord rec, out string originalSummary)
+        {
+            originalSummary = null;
+            if (rec == null) return false;
+            try
+            {
+                ResultBuffer rb = rec.GetXDataForApplication(FixHistoryRegApp);
+                if (rb == null) return false;
+                using (rb)
+                {
+                    TypedValue[] vals = rb.AsArray();
+                    if (vals != null && vals.Length >= 2 && vals[1].Value != null)
+                    {
+                        originalSummary = vals[1].Value.ToString();
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void WriteFixHistoryXData(Transaction tr, Database db, TextStyleTableRecord rec, string originalSummary)
+        {
+            if (tr == null || db == null || rec == null) return;
+            try
+            {
+                RegAppTable rat = tr.GetObject(db.RegAppTableId, OpenMode.ForRead) as RegAppTable;
+                if (rat != null && !rat.Has(FixHistoryRegApp))
+                {
+                    rat.UpgradeOpen();
+                    RegAppTableRecord regRec = new RegAppTableRecord();
+                    regRec.Name = FixHistoryRegApp;
+                    rat.Add(regRec);
+                    tr.AddNewlyCreatedDBObject(regRec, true);
+                }
+
+                string safeOrig = string.IsNullOrEmpty(originalSummary) ? "(未知)" : originalSummary;
+                using (ResultBuffer rb = new ResultBuffer(
+                    new TypedValue((int)DxfCode.ExtendedDataRegAppName, FixHistoryRegApp),
+                    new TypedValue((int)DxfCode.ExtendedDataAsciiString, safeOrig),
+                    new TypedValue((int)DxfCode.ExtendedDataAsciiString, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))))
+                {
+                    rec.XData = rb;
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryParseTtfChoice(string choice, out string ttfFamily)
+        {
+            ttfFamily = null;
+            if (string.IsNullOrEmpty(choice)) return false;
+
+            string trimmed = choice.Trim();
+            if (trimmed.StartsWith("[TTF]", StringComparison.OrdinalIgnoreCase))
+            {
+                string name = trimmed.Substring(5).Trim();
+                if (!string.IsNullOrEmpty(name))
+                {
+                    ttfFamily = name;
+                    return true;
+                }
+                return false;
+            }
+
+            if (!trimmed.EndsWith(".shx", StringComparison.OrdinalIgnoreCase) && CheckTtfFontExists(trimmed))
+            {
+                ttfFamily = trimmed;
+                return true;
+            }
+
             return false;
         }
 
@@ -209,6 +344,16 @@ namespace FontWorkbench.Services
 
             result.RecommendedBigFont = result.AvailableBigFonts.Count > 0 ? result.AvailableBigFonts[0] : "gbcbig.shx";
             result.RecommendedWesternFont = result.AvailableWesternFonts.Count > 0 ? result.AvailableWesternFonts[0] : "gbenor.shx";
+
+            // 将本机可用的常用 TTF 字体（宋体、黑体、仿宋、微软雅黑等）一并加入替换下拉列表
+            foreach (string ttf in result.AvailableTtfFonts)
+            {
+                string ttfOption = "[TTF] " + ttf;
+                if (!result.AvailableBigFonts.Contains(ttfOption))
+                {
+                    result.AvailableBigFonts.Add(ttfOption);
+                }
+            }
 
             // 统计每个 TextStyleId 对应的文字实体数量以及是否包含中文字符
             Dictionary<ObjectId, int> styleCounts = new Dictionary<ObjectId, int>();
@@ -229,67 +374,121 @@ namespace FontWorkbench.Services
                             Entity ent = tr.GetObject(entId, OpenMode.ForRead) as Entity;
                             if (ent == null) continue;
 
-                            ObjectId styleId = ObjectId.Null;
-                            string textContent = null;
-
                             DBText dbText = ent as DBText;
                             if (dbText != null)
                             {
-                                styleId = dbText.TextStyleId;
-                                textContent = dbText.TextString;
-                            }
-                            else
-                            {
-                                MText mText = ent as MText;
-                                if (mText != null)
-                                {
-                                    styleId = mText.TextStyleId;
-                                    textContent = mText.Contents;
-                                }
-                                else
-                                {
-                                    Dimension dim = ent as Dimension;
-                                    if (dim != null)
-                                    {
-                                        ObjectId dimStyleId = dim.DimensionStyle;
-                                        if (dimStyleId.IsValid && !dimStyleId.IsNull)
-                                        {
-                                            DimStyleTableRecord dstr = tr.GetObject(dimStyleId, OpenMode.ForRead) as DimStyleTableRecord;
-                                            if (dstr != null) styleId = dstr.Dimtxsty;
-                                        }
-                                        textContent = dim.DimensionText;
-                                    }
-                                    else
-                                    {
-                                        Leader ldr = ent as Leader;
-                                        if (ldr != null)
-                                        {
-                                            styleId = ldr.TextStyleId;
-                                        }
-                                        else
-                                        {
-                                            MLeader ml = ent as MLeader;
-                                            if (ml != null)
-                                            {
-                                                styleId = ml.TextStyleId;
-                                            }
-                                        }
-                                    }
-                                }
+                                RecordStyleUsage(styleCounts, styleHasChinese, dbText.TextStyleId, dbText.TextString);
+                                continue;
                             }
 
-                            if (!styleId.IsNull && styleId.IsValid)
+                            MText mText = ent as MText;
+                            if (mText != null)
                             {
-                                if (!styleCounts.ContainsKey(styleId))
+                                RecordStyleUsage(styleCounts, styleHasChinese, mText.TextStyleId, mText.Contents);
+                                continue;
+                            }
+
+                            BlockReference blockRef = ent as BlockReference;
+                            if (blockRef != null)
+                            {
+                                if (blockRef.AttributeCollection != null)
                                 {
-                                    styleCounts[styleId] = 0;
-                                    styleHasChinese[styleId] = false;
+                                    foreach (ObjectId attId in blockRef.AttributeCollection)
+                                    {
+                                        try
+                                        {
+                                            AttributeReference attRef = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                                            if (attRef == null) continue;
+
+                                            string attText = attRef.TextString;
+                                            if (attRef.IsMTextAttribute)
+                                            {
+                                                MText attMText = attRef.MTextAttribute;
+                                                if (attMText != null)
+                                                {
+                                                    if (!string.IsNullOrEmpty(attMText.Contents))
+                                                    {
+                                                        attText = string.IsNullOrEmpty(attText)
+                                                            ? attMText.Contents
+                                                            : (attText + attMText.Contents);
+                                                    }
+                                                    if (attMText.TextStyleId.IsValid && !attMText.TextStyleId.IsNull && attMText.TextStyleId != attRef.TextStyleId)
+                                                    {
+                                                        RecordStyleUsage(styleCounts, styleHasChinese, attMText.TextStyleId, attMText.Contents);
+                                                    }
+                                                }
+                                            }
+                                            RecordStyleUsage(styleCounts, styleHasChinese, attRef.TextStyleId, attText);
+                                        }
+                                        catch { }
+                                    }
                                 }
-                                styleCounts[styleId]++;
-                                if (!string.IsNullOrEmpty(textContent) && ContainsChinese(textContent))
+                                continue;
+                            }
+
+                            Dimension dim = ent as Dimension;
+                            if (dim != null)
+                            {
+                                ObjectId dimTextStyleId = ObjectId.Null;
+                                ObjectId dimStyleId = dim.DimensionStyle;
+                                if (dimStyleId.IsValid && !dimStyleId.IsNull)
                                 {
-                                    styleHasChinese[styleId] = true;
+                                    DimStyleTableRecord dstr = tr.GetObject(dimStyleId, OpenMode.ForRead) as DimStyleTableRecord;
+                                    if (dstr != null) dimTextStyleId = dstr.Dimtxsty;
                                 }
+                                RecordStyleUsage(styleCounts, styleHasChinese, dimTextStyleId, dim.DimensionText);
+                                continue;
+                            }
+
+                            Leader ldr = ent as Leader;
+                            if (ldr != null)
+                            {
+                                string ldrText = null;
+                                try
+                                {
+                                    if (ldr.Annotation.IsValid && !ldr.Annotation.IsNull)
+                                    {
+                                        MText annoMt = tr.GetObject(ldr.Annotation, OpenMode.ForRead) as MText;
+                                        if (annoMt != null) ldrText = annoMt.Contents;
+                                    }
+                                }
+                                catch { }
+                                RecordStyleUsage(styleCounts, styleHasChinese, ldr.TextStyleId, ldrText);
+                                continue;
+                            }
+
+                            MLeader ml = ent as MLeader;
+                            if (ml != null)
+                            {
+                                string mlText = null;
+                                if (ml.ContentType == ContentType.MTextContent)
+                                {
+                                    MText mlMText = ml.MText;
+                                    if (mlMText != null) mlText = mlMText.Contents;
+                                }
+                                RecordStyleUsage(styleCounts, styleHasChinese, ml.TextStyleId, mlText);
+                                continue;
+                            }
+
+                            Table tbl = ent as Table;
+                            if (tbl != null)
+                            {
+                                try
+                                {
+                                    int rows = tbl.Rows.Count;
+                                    int cols = tbl.Columns.Count;
+                                    for (int r = 0; r < rows; r++)
+                                    {
+                                        for (int c = 0; c < cols; c++)
+                                        {
+                                            Cell cell = tbl.Cells[r, c];
+                                            if (cell == null) continue;
+                                            ObjectId cellStyleId = cell.TextStyleId.HasValue ? cell.TextStyleId.Value : ObjectId.Null;
+                                            RecordStyleUsage(styleCounts, styleHasChinese, cellStyleId, cell.TextString);
+                                        }
+                                    }
+                                }
+                                catch { }
                             }
                         }
                     }
@@ -310,6 +509,15 @@ namespace FontWorkbench.Services
                         item.IsDependent = rec.IsDependent;
                         item.OriginalPrimaryFont = rec.FileName ?? "";
                         item.OriginalBigFont = rec.BigFontFileName ?? "";
+                        item.CurrentTextSize = rec.TextSize;
+                        item.CurrentWidthFactor = rec.XScale;
+
+                        string historyOrig;
+                        if (ReadFixHistoryXData(rec, out historyOrig))
+                        {
+                            item.IsPreviouslyFixed = true;
+                            item.OriginalHistorySummary = historyOrig;
+                        }
 
                         bool isTtf = !string.IsNullOrEmpty(rec.Font.TypeFace);
                         item.IsTTF = isTtf;
@@ -353,16 +561,20 @@ namespace FontWorkbench.Services
                                     item.TargetTtfFamily = result.AvailableTtfFonts.Count > 0 ? result.AvailableTtfFonts[0] : "仿宋";
                                 }
                                 item.TargetPrimaryFont = "";
-                                item.TargetBigFont = "";
+                                item.TargetBigFont = "[TTF] " + item.TargetTtfFamily;
                                 item.IsSelected = true;
                             }
                             else
                             {
                                 item.IssueType = FontIssueType.Healthy;
-                                item.IssueDescription = "正常 (矢量字体已安装)";
+                                item.IssueDescription = item.IsPreviouslyFixed
+                                    ? string.Format("已由工具箱修复 (原: {0})", item.OriginalHistorySummary)
+                                    : "正常 (矢量字体已安装)";
                                 item.TargetTtfFamily = item.OriginalTtfFace;
+                                item.TargetPrimaryFont = "";
+                                item.TargetBigFont = "[TTF] " + item.OriginalTtfFace;
                                 item.IsSelected = false;
-                                item.Status = "正常";
+                                item.Status = item.IsPreviouslyFixed ? "已修复(历史)" : "正常";
                             }
                         }
                         else
@@ -414,9 +626,11 @@ namespace FontWorkbench.Services
                             else
                             {
                                 item.IssueType = FontIssueType.Healthy;
-                                item.IssueDescription = "正常 (字体完整)";
+                                item.IssueDescription = item.IsPreviouslyFixed
+                                    ? string.Format("已由工具箱修复 (原: {0})", item.OriginalHistorySummary)
+                                    : "正常 (字体完整)";
                                 item.IsSelected = false;
-                                item.Status = "正常";
+                                item.Status = item.IsPreviouslyFixed ? "已修复(历史)" : "正常";
                             }
                         }
 
@@ -459,6 +673,9 @@ namespace FontWorkbench.Services
             if (db == null) return;
 
             List<KeyValuePair<string, string>> fmpMappings = new List<KeyValuePair<string, string>>();
+            HashSet<ObjectId> modifiedStyleIds = new HashSet<ObjectId>();
+            Dictionary<ObjectId, double> styleHeightOverrides = new Dictionary<ObjectId, double>();
+            Dictionary<ObjectId, double> styleWidthOverrides = new Dictionary<ObjectId, double>();
 
             DocumentLock docLock = null;
             if (doc != null)
@@ -507,31 +724,49 @@ namespace FontWorkbench.Services
                             TextStyleTableRecord rec = tr.GetObject(item.TextStyleId, OpenMode.ForWrite) as TextStyleTableRecord;
                             if (rec == null) continue;
 
-                            if (item.IsTTF && !string.IsNullOrEmpty(item.TargetTtfFamily))
+                            // 保留最初的原字体历史记录（避免多次重换覆盖掉最初的原字体）
+                            string historyOrig;
+                            if (!ReadFixHistoryXData(rec, out historyOrig))
                             {
-                                rec.Font = new FontDescriptor(item.TargetTtfFamily, false, false, 134, 49);
+                                historyOrig = item.DisplaySummary;
+                            }
+
+                            string targetTtf;
+                            bool applyAsTtf = TryParseTtfChoice(item.TargetBigFont, out targetTtf);
+                            if (!applyAsTtf && item.IsTTF && string.IsNullOrEmpty(item.TargetBigFont) && !string.IsNullOrEmpty(item.TargetTtfFamily))
+                            {
+                                targetTtf = item.TargetTtfFamily;
+                                applyAsTtf = true;
+                            }
+
+                            if (applyAsTtf && !string.IsNullOrEmpty(targetTtf))
+                            {
+                                // 必须先清空 SHX 路径再设置 FontDescriptor，否则部分 AutoCAD 版本会重置 Font
                                 rec.FileName = "";
                                 rec.BigFontFileName = "";
-                                item.Status = "已修复";
+                                rec.Font = new FontDescriptor(targetTtf, false, false, 134, 0);
+                                item.Status = "已修复(TTF)";
                                 stylesFixedCount++;
+                                modifiedStyleIds.Add(item.TextStyleId);
 
-                                if (updateAcadFmp && !string.IsNullOrEmpty(item.OriginalTtfFace))
+                                if (updateAcadFmp && item.IsTTF && !string.IsNullOrEmpty(item.OriginalTtfFace))
                                 {
-                                    fmpMappings.Add(new KeyValuePair<string, string>(item.OriginalTtfFace, item.TargetTtfFamily));
+                                    fmpMappings.Add(new KeyValuePair<string, string>(item.OriginalTtfFace, targetTtf));
                                 }
                             }
                             else
                             {
-                                // SHX 字体替换
+                                // SHX 字体替换：先清空 TTF 描述再设置 SHX 主字体与大字体
+                                rec.Font = new FontDescriptor("", false, false, 0, 0);
                                 if (!string.IsNullOrEmpty(item.TargetPrimaryFont))
                                 {
                                     rec.FileName = item.TargetPrimaryFont;
                                 }
                                 rec.BigFontFileName = item.TargetBigFont ?? "";
-                                rec.Font = new FontDescriptor("", false, false, 0, 0);
 
                                 item.Status = "已修复";
                                 stylesFixedCount++;
+                                modifiedStyleIds.Add(item.TextStyleId);
 
                                 if (updateAcadFmp)
                                 {
@@ -545,6 +780,23 @@ namespace FontWorkbench.Services
                                     }
                                 }
                             }
+
+                            // 可选修改字高与宽度因子（留空则保持当前默认）
+                            double targetH;
+                            if (TryParsePositiveDouble(item.TargetTextHeightText, out targetH))
+                            {
+                                rec.TextSize = targetH;
+                                styleHeightOverrides[item.TextStyleId] = targetH;
+                            }
+
+                            double targetW;
+                            if (TryParsePositiveDouble(item.TargetWidthFactorText, out targetW))
+                            {
+                                rec.XScale = targetW;
+                                styleWidthOverrides[item.TextStyleId] = targetW;
+                            }
+
+                            WriteFixHistoryXData(tr, db, rec, historyOrig);
                         }
                         catch { }
                     }
@@ -566,21 +818,62 @@ namespace FontWorkbench.Services
                                     {
                                         try
                                         {
-                                            MText mt = tr.GetObject(entId, OpenMode.ForRead) as MText;
-                                            if (mt == null) continue;
+                                            Entity ent = tr.GetObject(entId, OpenMode.ForRead) as Entity;
+                                            if (ent == null) continue;
 
-                                            string contents = mt.Contents;
-                                            if (string.IsNullOrEmpty(contents)) continue;
-
-                                            if (contents.IndexOf("\\f", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                contents.IndexOf("\\F", StringComparison.OrdinalIgnoreCase) >= 0)
+                                            MText mt = ent as MText;
+                                            if (mt != null)
                                             {
-                                                string cleaned = Regex.Replace(contents, @"\\[fF][^;]*;", "");
-                                                if (!string.Equals(contents, cleaned, StringComparison.Ordinal))
+                                                string cleaned;
+                                                if (TryCleanMTextFontOverride(mt.Contents, out cleaned))
                                                 {
                                                     mt.UpgradeOpen();
                                                     mt.Contents = cleaned;
                                                     mtextsCleanedCount++;
+                                                }
+                                                continue;
+                                            }
+
+                                            BlockReference br = ent as BlockReference;
+                                            if (br != null && br.AttributeCollection != null)
+                                            {
+                                                foreach (ObjectId attId in br.AttributeCollection)
+                                                {
+                                                    try
+                                                    {
+                                                        AttributeReference attRef = tr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                                                        if (attRef == null || !attRef.IsMTextAttribute) continue;
+
+                                                        // 直接清理 TextString 中的行内字体格式，避免覆写 MTextAttribute 导致块内旋转/镜像方向改变
+                                                        string rawText = attRef.TextString;
+                                                        string cleaned;
+                                                        if (TryCleanMTextFontOverride(rawText, out cleaned))
+                                                        {
+                                                            attRef.UpgradeOpen();
+                                                            attRef.TextString = cleaned;
+                                                            attRef.RecordGraphicsModified(true);
+                                                            mtextsCleanedCount++;
+                                                        }
+                                                    }
+                                                    catch { }
+                                                }
+                                                continue;
+                                            }
+
+                                            MLeader ml = ent as MLeader;
+                                            if (ml != null && ml.ContentType == ContentType.MTextContent)
+                                            {
+                                                MText mlMt = ml.MText;
+                                                if (mlMt != null)
+                                                {
+                                                    string cleaned;
+                                                    if (TryCleanMTextFontOverride(mlMt.Contents, out cleaned))
+                                                    {
+                                                        mlMt.Contents = cleaned;
+                                                        ml.UpgradeOpen();
+                                                        ml.MText = mlMt;
+                                                        mtextsCleanedCount++;
+                                                    }
                                                 }
                                             }
                                         }
@@ -593,6 +886,109 @@ namespace FontWorkbench.Services
                     }
 
                     tr.Commit();
+                }
+
+                // 字体切换或字高/宽度因子修改后，同步图元属性并对非默认左对齐文字重新按原 AlignmentPoint 对齐，保持居中/右对齐等原位不变
+                if (modifiedStyleIds.Count > 0 || styleHeightOverrides.Count > 0 || styleWidthOverrides.Count > 0)
+                {
+                    using (Transaction alignTr = db.TransactionManager.StartTransaction())
+                    {
+                        BlockTable bt = alignTr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
+                        if (bt != null)
+                        {
+                            foreach (ObjectId btrId in bt)
+                            {
+                                BlockTableRecord btr = alignTr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
+                                if (btr == null || btr.IsFromExternalReference || btr.IsDependent) continue;
+
+                                foreach (ObjectId entId in btr)
+                                {
+                                    try
+                                    {
+                                        Entity ent = alignTr.GetObject(entId, OpenMode.ForRead) as Entity;
+                                        if (ent == null) continue;
+
+                                        DBText dbTxt = ent as DBText;
+                                        if (dbTxt != null)
+                                        {
+                                            ObjectId sid = dbTxt.TextStyleId;
+                                            bool needAdjust = modifiedStyleIds.Contains(sid) && dbTxt.Justify != AttachmentPoint.BaseLeft;
+                                            double hVal;
+                                            if (styleHeightOverrides.TryGetValue(sid, out hVal))
+                                            {
+                                                dbTxt.UpgradeOpen();
+                                                dbTxt.Height = hVal;
+                                                needAdjust = dbTxt.Justify != AttachmentPoint.BaseLeft;
+                                            }
+                                            double wVal;
+                                            if (styleWidthOverrides.TryGetValue(sid, out wVal))
+                                            {
+                                                dbTxt.UpgradeOpen();
+                                                dbTxt.WidthFactor = wVal;
+                                                needAdjust = dbTxt.Justify != AttachmentPoint.BaseLeft;
+                                            }
+                                            if (needAdjust)
+                                            {
+                                                dbTxt.UpgradeOpen();
+                                                dbTxt.AdjustAlignment(db);
+                                            }
+                                            continue;
+                                        }
+
+                                        MText mt = ent as MText;
+                                        if (mt != null)
+                                        {
+                                            double hVal;
+                                            if (styleHeightOverrides.TryGetValue(mt.TextStyleId, out hVal))
+                                            {
+                                                mt.UpgradeOpen();
+                                                mt.TextHeight = hVal;
+                                            }
+                                            continue;
+                                        }
+
+                                        BlockReference br = ent as BlockReference;
+                                        if (br != null && br.AttributeCollection != null)
+                                        {
+                                            foreach (ObjectId attId in br.AttributeCollection)
+                                            {
+                                                try
+                                                {
+                                                    AttributeReference attRef = alignTr.GetObject(attId, OpenMode.ForRead) as AttributeReference;
+                                                    if (attRef == null) continue;
+
+                                                    ObjectId sid = attRef.TextStyleId;
+                                                    bool needAdjust = modifiedStyleIds.Contains(sid) && attRef.Justify != AttachmentPoint.BaseLeft;
+                                                    double hVal;
+                                                    if (styleHeightOverrides.TryGetValue(sid, out hVal))
+                                                    {
+                                                        attRef.UpgradeOpen();
+                                                        attRef.Height = hVal;
+                                                        needAdjust = attRef.Justify != AttachmentPoint.BaseLeft;
+                                                    }
+                                                    double wVal;
+                                                    if (styleWidthOverrides.TryGetValue(sid, out wVal))
+                                                    {
+                                                        attRef.UpgradeOpen();
+                                                        attRef.WidthFactor = wVal;
+                                                        needAdjust = attRef.Justify != AttachmentPoint.BaseLeft;
+                                                    }
+                                                    if (needAdjust)
+                                                    {
+                                                        attRef.UpgradeOpen();
+                                                        attRef.AdjustAlignment(db);
+                                                    }
+                                                }
+                                                catch { }
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                        alignTr.Commit();
+                    }
                 }
             }
             finally

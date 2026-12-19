@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(AcadHostTargetFramework)</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>ReviewTool.UI</RootNamespace>
+    <AssemblyName>ReviewTool.UI</AssemblyName>
+    <PlatformTarget>x64</PlatformTarget>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ReviewTool.Core\ReviewTool.Core.csproj" />
+    <ProjectReference Include="..\ReviewTool.Abstractions\ReviewTool.Abstractions.csproj" />
+    <ProjectReference Include="..\ReviewTool.Host.AutoCAD\ReviewTool.Host.AutoCAD.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="accoremgd">
+      <HintPath>$(AcadSdkDir)\accoremgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="acdbmgd">
+      <HintPath>$(AcadSdkDir)\acdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="acmgd">
+      <HintPath>$(AcadSdkDir)\acmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -10,5 +10,7 @@
     "4. 【外参快改与稳定性增强】：同步优化外参穿透编辑与淡显控制体验。"
   ],
   "download_url": "https://github.com/xiongyi182598/XY-Toolbox/releases/latest/download/XY_Toolbox_Update.zip",
-  "min_cad_version": "2018"
+  "min_cad_version": "2018",
+  "require_license": true,
+  "sha256": "03a807f07b015f079fd87fbf559a6812ed051f90f55315c86b15cd120ea70b4c"
 }

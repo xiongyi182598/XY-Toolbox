@@ -6,7 +6,7 @@
 (vl-load-com)
 
 ;; ??? AutoCAD ????????????????
-(vl-catch-all-apply '(lambda () (vla-put-windowstate (vlax-get-acad-object) 3)))
+;; (vl-catch-all-apply '(lambda () (vla-put-windowstate (vlax-get-acad-object) 3))) ; 已禁用：避免启动时序未就绪强行最大化导致底部白边遮挡任务栏
 
 ;; ?????? AutoCAD ??????????????????????? (???????????)
 (if (getvar "SECURELOAD") (setvar "SECURELOAD" 0))
@@ -194,8 +194,11 @@
        (progn
          (setq rdll (strcat dir "/ReviewTool/ReviewTool.UI.dll"))
          (if (and (findfile rdll) (null (getenv "XY_REVIEWTOOL_LOADED")))
-           (if (not (vl-cmdf "_.netload" (vl-string-translate "\\" "/" rdll)))
-             (vl-catch-all-apply 'vl-cmdf (list "netload" (vl-string-translate "\\" "/" rdll)))
+           (progn
+             (if (not (vl-cmdf "_.netload" (vl-string-translate "\\" "/" rdll)))
+               (vl-catch-all-apply 'vl-cmdf (list "netload" (vl-string-translate "\\" "/" rdll)))
+             )
+             (princ (strcat "\n[XY工具箱] 审图插件加载路径: " rdll "\n"))
            )
          )
        )

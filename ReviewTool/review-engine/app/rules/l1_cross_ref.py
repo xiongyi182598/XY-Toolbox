@@ -7,6 +7,7 @@ import re
 from app.rules.base import BaseRule, RuleContext
 from app.rules.l1_catalog import (
     extract_catalog_entries,
+    is_auxiliary_sheet,
     is_cover_sheet,
     normalize_drawing_no,
     normalize_title,
@@ -39,6 +40,15 @@ class DetailCalloutClosureRule(BaseRule):
         if not sheets_by_no:
             return []
 
+        # 单文件模式下，若目录中已登记目标图号，说明索引指向其他分册 DWG，不应误报为死索引
+        catalog_nos: set[str] = set()
+        if not ctx.is_cross_file:
+            catalog_nos = {
+                normalize_drawing_no(e.drawing_no)
+                for e in extract_catalog_entries(ctx.snapshot)
+                if e.drawing_no and e.drawing_no.strip()
+            }
+
         issues: list[ReviewIssue] = []
         for entity in ctx.snapshot.entities:
             if entity.semantic_role != "detail_callout":
@@ -57,6 +67,8 @@ class DetailCalloutClosureRule(BaseRule):
                 continue
 
             if target_sheet_no not in sheets_by_no:
+                if not ctx.is_cross_file and target_sheet_no in catalog_nos:
+                    continue
                 actions = ctx.make_fix_action(
                     "manual_guide",
                     entity,
@@ -251,6 +263,10 @@ class TitleBlockConsistencyRule(BaseRule):
                 for s in dup_sheets
                 if s.title_block_uid and s.title_block_uid in entities_by_uid
             ]
+            loc_labels = [
+                f"{s.doc_name}:{s.sheet_id}" if s.doc_name else s.sheet_id
+                for s in dup_sheets
+            ]
             issues.append(
                 ctx.build_issue(
                     rule_id=self.rule_id,
@@ -259,7 +275,7 @@ class TitleBlockConsistencyRule(BaseRule):
                     default_severity="error",
                     sheet_id=dup_sheets[0].sheet_id,
                     title="图纸集中存在重复图号",
-                    description=f"图号 [{dno}] 在 {len(dup_sheets)} 个图幅中重复出现（{[s.sheet_id for s in dup_sheets]}）",
+                    description=f"图号 [{dno}] 在 {len(dup_sheets)} 个图幅中重复出现（{loc_labels}）",
                     entities=dup_entities,
                 )
             )
@@ -272,13 +288,16 @@ class TitleBlockConsistencyRule(BaseRule):
                 if s.drawing_title and s.drawing_title.strip():
                     sheets_by_norm_title.setdefault(normalize_title(s.drawing_title), []).append(s)
 
-            is_partial_file = len(ctx.snapshot.sheets) < len(catalog_entries) * 0.5
-            present_prefixes = {
-                m.group(0)
-                for k in seen_nos
-                for m in [re.match(r"^(?:[A-Z0-9]+[-.])?[A-Z]+", k)]
-                if m is not None
-            }
+            # 单文件模式下若图幅数量明显少于目录条目，视为局部文件（其余图纸在其他 DWG 中），避免刷屏误报缺失
+            is_partial_file = (
+                not ctx.is_cross_file
+                and len(ctx.snapshot.sheets) < len(catalog_entries)
+                and (
+                    len(ctx.snapshot.sheets) <= len(catalog_entries) * 0.7
+                    or (len(catalog_entries) - len(ctx.snapshot.sheets)) >= 2
+                )
+            )
+            skipped_missing_entries: list = []
 
             catalog_by_no: dict[str, list] = {}
             for e in catalog_entries:
@@ -362,10 +381,8 @@ class TitleBlockConsistencyRule(BaseRule):
                             )
                         )
                     else:
-                        m_p = re.match(r"^(?:[A-Z0-9]+[-.])?[A-Z]+", norm_no)
-                        entry_prefix = m_p.group(0) if m_p else ""
-                        # 单文件仅含部分分册图幅（例如仅打开了目录页，未含 1F-* 平面图文件）时，跳过未在本文件出现的分册前缀，避免几十条假缺失噪音
-                        if is_partial_file and present_prefixes and entry_prefix not in present_prefixes:
+                        if is_partial_file:
+                            skipped_missing_entries.append(entry)
                             continue
                         issues.append(
                             ctx.build_issue(
@@ -375,7 +392,7 @@ class TitleBlockConsistencyRule(BaseRule):
                                 default_severity="error",
                                 sheet_id=entry.sheet_id,
                                 title="目录登记图号在实际图纸中缺失",
-                                description=f"图纸目录列出 [{entry.drawing_no} {entry.drawing_title}]，但当前文件中未找到对应图框",
+                                description=f"图纸目录列出 [{entry.drawing_no} {entry.drawing_title}]，但当前{'项目图集' if ctx.is_cross_file else '文件'}中未找到对应图框",
                                 entities=[entry.dno_entity or entry.source_entity],
                             )
                         )
@@ -414,9 +431,28 @@ class TitleBlockConsistencyRule(BaseRule):
                                 )
                             )
 
+            if skipped_missing_entries:
+                sample_nos = "、".join(e.drawing_no for e in skipped_missing_entries[:5])
+                suffix = " 等" if len(skipped_missing_entries) > 5 else ""
+                first_ent = skipped_missing_entries[0].dno_entity or skipped_missing_entries[0].source_entity
+                issues.append(
+                    ctx.build_issue(
+                        rule_id=self.rule_id,
+                        rule_layer=self.rule_layer,
+                        discipline=self.discipline,
+                        default_severity="info",
+                        sheet_id=skipped_missing_entries[0].sheet_id,
+                        title=f"单文件局部审查：目录中另有 {len(skipped_missing_entries)} 项未在当前文件",
+                        description=f"目录中 [{sample_nos}{suffix}] 共 {len(skipped_missing_entries)} 项未在当前 DWG 图框中出现（疑似位于其他分册 DWG）；为避免刷屏已自动折叠，请使用跨文件审图做全量闭环核对",
+                        entities=[first_ent],
+                    )
+                )
+
             for norm_no, sheet_list in seen_nos.items():
                 if norm_no not in catalog_by_no:
                     s = sheet_list[0]
+                    if is_auxiliary_sheet(s):
+                        continue
                     tb = entities_by_uid.get(s.title_block_uid or "")
                     issues.append(
                         ctx.build_issue(

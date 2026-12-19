@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.engine import ReviewEngine
+from app.core.engine import ProjectSessionStore, ReviewEngine
 from app.core.llm_proofreader import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
@@ -21,6 +21,7 @@ from app.schemas import DrawingSnapshot, ExemptionRecord, ReviewResult, TenantPr
 
 router = APIRouter()
 _engine = ReviewEngine()
+_session_store = ProjectSessionStore()
 
 
 class ReviewRequest(BaseModel):
@@ -28,6 +29,30 @@ class ReviewRequest(BaseModel):
 
     snapshot: DrawingSnapshot
     exemptions: list[ExemptionRecord] = Field(default_factory=list)
+
+
+class CrossFileReviewRequest(BaseModel):
+    """跨文件联合审查请求载荷（无状态批量直传）。"""
+
+    project_id: str = "cross-file"
+    profile_id: str | None = None
+    snapshots: list[DrawingSnapshot] = Field(default_factory=list)
+    exemptions: list[ExemptionRecord] = Field(default_factory=list)
+
+
+class ProjectReviewRequest(BaseModel):
+    """基于已缓存项目会话的跨文件审查触发载荷。"""
+
+    profile_id: str | None = None
+    exemptions: list[ExemptionRecord] = Field(default_factory=list)
+
+
+class ProjectSnapshotsResponse(BaseModel):
+    """项目会话中已缓存的 DWG 快照清单。"""
+
+    project_id: str
+    doc_count: int
+    documents: list[dict[str, object]]
 
 
 class LlmConfigUpdatePayload(BaseModel):
@@ -105,6 +130,62 @@ def get_profile(profile_id: str) -> TenantProfile:
 def review_drawing(payload: ReviewRequest) -> ReviewResult:
     """对标准化图纸快照执行 L0~L3 审查并返回问题与修复指令。"""
     return _engine.run(payload.snapshot, exemptions=payload.exemptions)
+
+
+@router.post("/v1/review/cross-file", response_model=ReviewResult)
+def review_cross_file(payload: CrossFileReviewRequest) -> ReviewResult:
+    """对多个 DWG 快照执行跨文件联合审查（单图隔离 + 目录/图号/索引跨图闭环）。"""
+    return _engine.run_cross_file(
+        payload.snapshots,
+        exemptions=payload.exemptions,
+        project_id=payload.project_id,
+        profile_id=payload.profile_id,
+    )
+
+
+@router.post("/v1/projects/{project_id}/snapshots", response_model=ProjectSnapshotsResponse)
+def upsert_project_snapshot(project_id: str, snapshot: DrawingSnapshot) -> ProjectSnapshotsResponse:
+    """逐个上传或更新项目会话中的单个 DWG 快照（按 doc_id 覆盖）。"""
+    docs = _session_store.upsert_snapshot(project_id, snapshot)
+    return ProjectSnapshotsResponse(project_id=project_id, doc_count=len(docs), documents=docs)
+
+
+@router.get("/v1/projects/{project_id}/snapshots", response_model=ProjectSnapshotsResponse)
+def list_project_snapshots(project_id: str) -> ProjectSnapshotsResponse:
+    """查询项目会话中已缓存的 DWG 快照清单。"""
+    docs = _session_store.list_doc_metas(project_id)
+    return ProjectSnapshotsResponse(project_id=project_id, doc_count=len(docs), documents=docs)
+
+
+@router.delete("/v1/projects/{project_id}/snapshots/{doc_id}")
+def delete_project_snapshot(project_id: str, doc_id: str) -> dict[str, object]:
+    """从项目会话中移除指定 DWG 快照。"""
+    removed = _session_store.remove_snapshot(project_id, doc_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"项目 [{project_id}] 中未找到文档: {doc_id}")
+    return {"ok": True, "project_id": project_id, "doc_id": doc_id}
+
+
+@router.delete("/v1/projects/{project_id}")
+def clear_project_session(project_id: str) -> dict[str, object]:
+    """清空指定项目会话的快照缓存。"""
+    cleared = _session_store.clear_project(project_id)
+    return {"ok": True, "project_id": project_id, "cleared": cleared}
+
+
+@router.post("/v1/projects/{project_id}/review", response_model=ReviewResult)
+def review_project_session(project_id: str, payload: ProjectReviewRequest | None = None) -> ReviewResult:
+    """对项目会话内已缓存的所有 DWG 执行跨文件联合审查。"""
+    snapshots = _session_store.get_snapshots(project_id)
+    if not snapshots:
+        raise HTTPException(status_code=404, detail=f"项目 [{project_id}] 尚未上传任何图纸快照")
+    req = payload or ProjectReviewRequest()
+    return _engine.run_cross_file(
+        snapshots,
+        exemptions=req.exemptions,
+        project_id=project_id,
+        profile_id=req.profile_id,
+    )
 
 
 @router.get("/v1/llm-config", response_model=LlmConfigView)

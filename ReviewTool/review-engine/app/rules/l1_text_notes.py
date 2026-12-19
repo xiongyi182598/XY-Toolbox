@@ -14,6 +14,7 @@ from app.core.llm_proofreader import (
     proofread_lines,
 )
 from app.rules.base import BaseRule, RuleContext
+from app.rules.scope_filter import detect_non_interior_sections
 from app.schemas import DrawingEntity, ReviewIssue, SheetFrame, SourceAnchor
 
 # 匹配单级条款编号：1、xxx / 1. xxx / 独立序号 "3、"（严格排除 6.0.4 / 4.10.11 / 3.0.4mm 等小数写法，后者交由上下文桥接判断）
@@ -80,58 +81,139 @@ ENGINEERING_TYPOS: list[tuple[str, str]] = [
     ("收口跳", "收口条"),
     ("粘接剂", "粘结剂"),
     ("既可", "即可"),
+    ("千硬性", "干硬性"),
+    ("千挂", "干挂"),
+    ("千混砂浆", "干混砂浆"),
+    ("千粉砂浆", "干粉砂浆"),
+    ("千燥", "干燥"),
+    ("千湿分离", "干湿分离"),
+    ("千铺", "干铺"),
+    ("水泥沙浆", "水泥砂浆"),
+    ("混和砂浆", "混合砂浆"),
+    ("聚合物沙浆", "聚合物砂浆"),
+    ("抗裂沙浆", "抗裂砂浆"),
+    ("界面记", "界面剂"),
+    ("聚氨脂", "聚氨酯"),
+    ("自流坪", "自流平"),
+    ("找平成", "找平层"),
+    ("结合成", "结合层"),
+    ("保护成", "保护层"),
+    ("素水泥酱", "素水泥浆"),
+    ("擦逢", "擦缝"),
+    ("勾逢", "勾缝"),
+    ("填逢", "填缝"),
+    ("密逢", "密缝"),
+    ("钢丝往", "钢丝网"),
+    ("玻纤往", "玻纤网"),
+    ("彭胀", "膨胀"),
+    ("膨涨", "膨胀"),
+    ("抗列", "抗裂"),
+    ("耐水尼子", "耐水腻子"),
+    ("木纹专", "木纹砖"),
+    ("抛光专", "抛光砖"),
+    ("仿古专", "仿古砖"),
+    ("硅酸盖板", "硅酸钙板"),
+    ("玻美板", "玻镁板"),
+    ("轻钢龙古", "轻钢龙骨"),
+    ("防火涂科", "防火涂料"),
+    ("乳胶涂科", "乳胶涂料"),
+    ("防滑跳", "防滑条"),
+    ("收边跳", "收边条"),
+    ("压跳", "压条"),
+    ("挡水跳", "挡水条"),
+    ("档水条", "挡水条"),
+    ("档水台", "挡水台"),
+    ("门套现", "门套线"),
+    ("阳角现", "阳角线"),
+    ("阴角现", "阴角线"),
+    ("地露", "地漏"),
+    ("二次排永", "二次排水"),
+    ("同层排永", "同层排水"),
 ]
 
 # 重复标点与未替换草稿占位词
 REPEAT_PUNCT_RE = re.compile(r"(。。|，，|；；|、、)")
 DRAFT_WORD_RE = re.compile(r"(?:XXX|待定|暂定|详见后补|\?\?\?)", re.IGNORECASE)
 
-# 国内建筑/室内作废或已由全文强制通用规范替代的常见旧国标清单
-OBSOLETE_STANDARDS: list[tuple[re.Pattern[str], str, str]] = [
+# 国内建筑/室内作废或已由全文强制通用规范替代的常见旧国标清单：(正则, 完整替换建议, 说明, 一键替换目标编号)
+OBSOLETE_STANDARDS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
-        re.compile(r"GB\s*50222[-－](?:95|1995|2001)\b", re.IGNORECASE),
+        re.compile(r"GB\s*50222[-－](?:95|1995|2001)(?![0-9A-Za-z])", re.IGNORECASE),
         "《建筑内部装修设计防火规范》GB 50222-2017 及《建筑防火通用规范》GB 55037-2022（装修防火章节）",
         "GB 50222 旧版（95/2001）已作废；现行应改引《建筑内部装修设计防火规范》GB 50222-2017（如顶棚/墙面/地面材料燃烧性能分级规定）及全文强制规范 GB 55037-2022",
+        "GB 50222-2017",
     ),
     (
-        re.compile(r"GB\s*50325[-－](?:2001|2006|2010|2014)\b", re.IGNORECASE),
+        re.compile(r"GB\s*50325[-－](?:2001|2006|2010|2014)(?![0-9A-Za-z])", re.IGNORECASE),
         "《民用建筑工程室内环境污染控制标准》GB 50325-2020（含2023局部修订）",
         "GB 50325 旧版已废止；现行应改引《民用建筑工程室内环境污染控制标准》GB 50325-2020（涵盖Ⅰ/Ⅱ类民用建筑污染物限量及材料检测验收规定）",
+        "GB 50325-2020",
     ),
     (
-        re.compile(r"GB\s*50352[-－]2005\b", re.IGNORECASE),
+        re.compile(r"GB\s*50352[-－]2005(?![0-9A-Za-z])", re.IGNORECASE),
         "《民用建筑设计统一标准》GB 50352-2019 及《民用建筑通用规范》GB 55031-2022",
         "《民用建筑设计通则》GB 50352-2005 已废止；原强制性通用要求已转由《民用建筑通用规范》GB 55031-2022 替代，配套标准请更新为 GB 50352-2019",
+        "GB 50352-2019",
     ),
     (
-        re.compile(r"GB\s*50210[-－]2001\b", re.IGNORECASE),
+        re.compile(r"GB\s*50210[-－]2001(?![0-9A-Za-z])", re.IGNORECASE),
         "《建筑装饰装修工程质量验收标准》GB 50210-2018",
         "GB 50210-2001 已废止；现行施工与质量验收应改引《建筑装饰装修工程质量验收标准》GB 50210-2018 对应分项工程章节",
+        "GB 50210-2018",
     ),
     (
-        re.compile(r"GB\s*50300[-－]2001\b", re.IGNORECASE),
+        re.compile(r"GB\s*50300[-－]2001(?![0-9A-Za-z])", re.IGNORECASE),
         "《建筑工程施工质量验收统一标准》GB 50300-2013",
         "GB 50300-2001 已废止；现行请改引《建筑工程施工质量验收统一标准》GB 50300-2013",
+        "GB 50300-2013",
     ),
     (
-        re.compile(r"GB\s*50763[-－]2012\b", re.IGNORECASE),
+        re.compile(r"GB\s*50763[-－]2012(?![0-9A-Za-z])", re.IGNORECASE),
         "《建筑与市政工程无障碍通用规范》GB 55019-2021",
         "无障碍通用强条已由全文强制工程建设规范《建筑与市政工程无障碍通用规范》GB 55019-2021 统一替代，设计说明须补列正确来源",
+        "GB 55019-2021",
     ),
     (
-        re.compile(r"JGJ\s*16[-－]2008\b", re.IGNORECASE),
+        re.compile(r"JGJ\s*16[-－]2008(?![0-9A-Za-z])", re.IGNORECASE),
         "《民用建筑电气设计标准》GB 51348-2019 及《建筑电气与智能化通用规范》GB 55024-2022",
         "JGJ 16-2008 已废止；现行应改引《民用建筑电气设计标准》GB 51348-2019 与全文强制规范《建筑电气与智能化通用规范》GB 55024-2022",
+        "GB 51348-2019",
     ),
     (
-        re.compile(r"GB\s*50096[-－]2011\b", re.IGNORECASE),
+        re.compile(r"GB\s*50096[-－]2011(?![0-9A-Za-z])", re.IGNORECASE),
         "《住宅项目规范》GB 55038-2025",
         "住宅项目通用强制指标已整合提升，应核对并改引《住宅项目规范》GB 55038-2025 对应条款",
+        "GB 55038-2025",
     ),
     (
-        re.compile(r"GB\s*50016[-－]2014\b", re.IGNORECASE),
+        re.compile(r"GB\s*50016[-－](?:2006|2014)(?![0-9A-Za-z])", re.IGNORECASE),
         "《建筑防火通用规范》GB 55037-2022 +《建筑设计防火规范》GB 50016-2014（2018年版）",
         "《建筑设计防火规范》GB 50016 原强制性条文已被全文强制规范《建筑防火通用规范》GB 55037-2022 替代，设计依据中须配套引用 GB 55037-2022",
+        "GB 55037-2022 及 GB 50016-2014（2018年版）",
+    ),
+    (
+        re.compile(r"GB\s*50045[-－]95(?![0-9A-Za-z])", re.IGNORECASE),
+        "《建筑防火通用规范》GB 55037-2022 及《建筑设计防火规范》GB 50016-2014（2018年版）",
+        "《高层民用建筑设计防火规范》GB 50045-95 已废止并整合进 GB 50016 与全文强制规范 GB 55037-2022",
+        "GB 55037-2022 及 GB 50016-2014（2018年版）",
+    ),
+    (
+        re.compile(r"GB\s*50034[-－](?:2004|2013)(?![0-9A-Za-z])", re.IGNORECASE),
+        "《建筑照明设计标准》GB/T 50034-2024",
+        "GB 50034 旧版已废止；现行应改引《建筑照明设计标准》GB/T 50034-2024",
+        "GB/T 50034-2024",
+    ),
+    (
+        re.compile(r"GB\s*50116[-－]98(?![0-9A-Za-z])", re.IGNORECASE),
+        "《火灾自动报警系统设计规范》GB 50116-2013",
+        "GB 50116-98 已废止；现行应改引《火灾自动报警系统设计规范》GB 50116-2013",
+        "GB 50116-2013",
+    ),
+    (
+        re.compile(r"GB\s*50189[-－]2005(?![0-9A-Za-z])", re.IGNORECASE),
+        "《公共建筑节能设计标准》GB 50189-2015 及《建筑节能与可再生能源利用通用规范》GB 55015-2021",
+        "GB 50189-2005 已废止；现行应改引 GB 50189-2015 及全文强制规范 GB 55015-2021",
+        "GB 50189-2015",
     ),
 ]
 
@@ -367,7 +449,7 @@ class NotesClauseSequenceRule(BaseRule):
                 next_num = classified[i + 1][1] if i + 1 < len(classified) else None
                 # 排除紧跟纯量纲倍率/百分比等非构造条目数值（如 1.5倍、1.5%）
                 is_scalar_unit = bool(
-                    re.match(r"^\s*\d+\.\d+\s*(?:倍|%|℃|kg|KG|h|小时)\b", item[0])
+                    re.match(r"^\s*\d+\.\d+\s*(?:倍|%|℃|kg|KG|h|小时)(?![0-9A-Za-z])", item[0])
                 )
                 # 情况 A：新段落起点 1.xx 且紧跟（或跳过紧密重号 1.xx 后）出现 2.xx
                 is_seq_start = num == 1 and (
@@ -1024,9 +1106,10 @@ class ObsoleteStandardReferenceRule(BaseRule):
             if ent.text_info is not None
         )
         has_gb55037 = bool(re.search(r"GB\s*55037[-－]2022", all_text_joined, re.IGNORECASE))
+        excluded_uids, _ = detect_non_interior_sections(ctx)
 
         for ent in ctx.snapshot.entities:
-            if ent.text_info is None:
+            if ent.text_info is None or ent.uid in excluded_uids:
                 continue
             lines = _iter_text_lines(ent)
             if not lines:
@@ -1034,7 +1117,7 @@ class ObsoleteStandardReferenceRule(BaseRule):
 
             total = len(lines)
             for idx, line in enumerate(lines):
-                for pat, replacement, reason in OBSOLETE_STANDARDS:
+                for pat, replacement, reason, new_code in OBSOLETE_STANDARDS:
                     m = pat.search(line)
                     if not m:
                         continue
@@ -1043,13 +1126,21 @@ class ObsoleteStandardReferenceRule(BaseRule):
 
                     line_box = _line_sub_bbox(ent.bbox, idx, total)
                     snippet = _extract_snippet(line, m.start(), m.end())
+                    old_code = m.group(0)
+                    actions = ctx.make_fix_action(
+                        "replace_text",
+                        ent,
+                        params={"old_text": old_code, "new_text": new_code},
+                        description=f"将过时规范编号 \"{old_code}\" 替换为 \"{new_code}\"",
+                    )
                     issues.append(
                         ctx.build_issue(
                             rule_id=self.rule_id,
                             rule_layer=self.rule_layer,
                             discipline=self.discipline,
                             default_severity="error",
-                            title=f"疑似引用作废或需配套更新的国家规范：{m.group(0)}",
+                            sheet_id=ent.sheet_id,
+                            title=f"疑似引用作废或需配套更新的国家规范：{old_code}",
                             description=f"{reason}（原文：\"{snippet}\"）",
                             code_reference=replacement,
                             suggestion=f"建议核查并更新为：{replacement}",
@@ -1058,6 +1149,7 @@ class ObsoleteStandardReferenceRule(BaseRule):
                             source_anchors=[
                                 SourceAnchor(label="原规范引用", excerpt=line, uid=ent.uid, bbox=line_box)
                             ],
+                            fix_actions=actions,
                         )
                     )
 
@@ -1079,12 +1171,13 @@ class SemanticTextProofreadRule(BaseRule):
         if not cfg.enabled or not cfg.api_key.strip():
             return []
 
+        excluded_uids, _ = detect_non_interior_sections(ctx)
         occurrences: list[tuple[DrawingEntity, int, int, str]] = []
         unique_lines: list[str] = []
         seen_lines: set[str] = set()
 
         for ent in ctx.snapshot.entities:
-            if ent.text_info is None:
+            if ent.text_info is None or ent.uid in excluded_uids:
                 continue
             lines = _iter_text_lines(ent)
             if not lines:
@@ -1194,7 +1287,8 @@ class SemanticSectionAuditRule(BaseRule):
         if not cfg.enabled or not cfg.api_key.strip():
             return []
 
-        text_entities = [e for e in ctx.snapshot.entities if e.text_info is not None]
+        excluded_uids, _ = detect_non_interior_sections(ctx)
+        text_entities = [e for e in ctx.snapshot.entities if e.text_info is not None and e.uid not in excluded_uids]
         if not text_entities:
             return []
 
